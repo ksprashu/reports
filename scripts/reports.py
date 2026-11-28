@@ -15,13 +15,11 @@ import json
 import re
 import shutil
 import sys
-import urllib.parse
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CSS_SOURCE = Path(__file__).resolve().parent / "shelf.css"
-SITE_PREFIX = "/reports"
 MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 TITLE_MAX = 180
 SUMMARY_MAX = 400
@@ -36,6 +34,7 @@ PUBLISHED = (
     "shelf.js",
     "favicon.svg",
     "reports.json",
+    "_headers",
     ".nojekyll",
 )
 
@@ -223,8 +222,7 @@ def render_catalog(reports: list[dict[str, str]]) -> tuple[str, str]:
     for year, items in years:
         rows = []
         for item in items:
-            parent = str(Path(item["path"]).parent.as_posix())
-            href = f"{SITE_PREFIX}/{parent}/"
+            href = str(Path(item["path"]).parent.as_posix()) + "/"
             kind = kinds[item["type"]]
             rows.append(
                 "        <tr class=\"entry\" data-kind=\"{kind}\">\n"
@@ -293,10 +291,10 @@ def page(body: str, title: str, description: str) -> str:
 <meta name="theme-color" content="#131210" media="(prefers-color-scheme: dark)">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; connect-src 'none'; object-src 'none'; frame-ancestors 'none'">
 <title>{esc(title)}</title>
-<link rel="icon" href="{SITE_PREFIX}/favicon.svg" type="image/svg+xml">
-<link rel="preload" href="{SITE_PREFIX}/fonts/fraunces-latin.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="{SITE_PREFIX}/shelf.css">
-<script src="{SITE_PREFIX}/shelf.js"></script>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/fraunces-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="shelf.css">
+<script src="shelf.js"></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to reports</a>
@@ -339,7 +337,7 @@ def write_pages(root: Path, reports: list[dict[str, str]]) -> None:
     missing = page(
         """<div class="empty">
   <p class="empty-title">This page is not on the shelf.</p>
-  <p class="empty-copy"><a class="back" href="/reports/">Back to the reports</a></p>
+  <p class="empty-copy"><a class="back" href="./">Back to the reports</a></p>
 </div>""",
         "Not on the shelf · Prashanth K S",
         "That page is not on the public reports shelf.",
@@ -547,30 +545,6 @@ def make_server(root: Path, port: int) -> ThreadingHTTPServer:
         def __init__(self, *args, **kwargs):
             super().__init__(*args, directory=str(root), **kwargs)
 
-        def _route(self) -> str:
-            parsed = urllib.parse.urlsplit(self.path)
-            path = parsed.path
-            if path == SITE_PREFIX:
-                return "redirect"
-            prefix = SITE_PREFIX + "/"
-            if path == prefix or path.startswith(prefix):
-                rel = path[len(SITE_PREFIX) :] or "/"
-                self.path = urllib.parse.urlunsplit(("", "", rel, parsed.query, ""))
-                return "local"
-            return "outside"
-
-        def do_GET(self):
-            routed = self._route()
-            if routed == "redirect":
-                self.send_response(301)
-                self.send_header("Location", SITE_PREFIX + "/")
-                self.end_headers()
-                return
-            if routed == "outside":
-                self.send_error(404)
-                return
-            super().do_GET()
-
         def send_error(self, code, message=None, explain=None):
             page_path = root / "404.html"
             if code == 404 and page_path.is_file():
@@ -590,7 +564,7 @@ def make_server(root: Path, port: int) -> ThreadingHTTPServer:
 def serve(root: Path, port: int) -> None:
     server = make_server(root, port)
     bound = server.server_address[1]
-    print(f"Open http://127.0.0.1:{bound}/reports/")
+    print(f"Open http://127.0.0.1:{bound}/")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -631,7 +605,7 @@ def build_parser() -> argparse.ArgumentParser:
     stage_cmd = commands.add_parser("stage", help="copy the publishable site into _site")
     stage_cmd.add_argument("dest")
 
-    serve_cmd = commands.add_parser("serve", help="preview the shelf at /reports/")
+    serve_cmd = commands.add_parser("serve", help="preview the shelf at /")
     serve_cmd.add_argument("--port", type=int, default=8000)
 
     return parser

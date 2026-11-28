@@ -48,6 +48,8 @@ class ShelfTests(unittest.TestCase):
         index = (self.root / "index.html").read_text(encoding="utf-8")
         self.assertIn("Nothing on the shelf.", index)
         self.assertIn("Prashanth K S", index)
+        self.assertIn('href="shelf.css"', index)
+        self.assertNotIn('href="/', index)
         self.assertNotIn("<table", index)
         manifest = (self.root / "reports.json").read_text(encoding="utf-8")
         self.assertEqual(manifest, '{\n  "reports": []\n}\n')
@@ -71,7 +73,8 @@ class ShelfTests(unittest.TestCase):
         self.add(title="Newer note", date="2026-11-28", type_name="Note", summary="The newer one.")
         index = (self.root / "index.html").read_text(encoding="utf-8")
         self.assertLess(index.index("Newer note"), index.index("Older note"))
-        self.assertIn('href="/reports/reports/2026-11/newer-note/"', index)
+        self.assertIn('href="reports/2026-11/newer-note/"', index)
+        self.assertNotIn('href="/', index)
         self.assertIn("28 Nov 2026", index)
         self.assertIn("14 Sep 2026", index)
         self.assertIn(">Briefing<", index)
@@ -151,7 +154,7 @@ class ShelfTests(unittest.TestCase):
         index = (self.root / "index.html").read_text(encoding="utf-8")
         self.assertIn("One line of text.", index)
 
-    def test_serve_uses_the_reports_prefix(self) -> None:
+    def test_serve_at_the_site_root(self) -> None:
         reports.rebuild(self.root)
         server = reports.make_server(self.root, 0)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -159,19 +162,20 @@ class ShelfTests(unittest.TestCase):
         port = server.server_address[1]
         base = f"http://127.0.0.1:{port}"
         try:
-            with urllib.request.urlopen(base + "/reports/") as response:
+            with urllib.request.urlopen(base + "/") as response:
                 body = response.read().decode()
                 self.assertEqual(response.status, 200)
                 self.assertIn("Nothing on the shelf.", body)
-            with urllib.request.urlopen(base + "/reports") as response:
-                self.assertTrue(response.geturl().endswith("/reports/"))
-            with urllib.request.urlopen(base + "/reports/shelf.css") as response:
+                self.assertIn('href="shelf.css"', body)
+            with urllib.request.urlopen(base + "/shelf.css") as response:
                 self.assertEqual(response.status, 200)
                 self.assertIn("Fraunces", response.read().decode())
             with self.assertRaises(urllib.error.HTTPError) as caught:
-                urllib.request.urlopen(base + "/reports/missing")
+                urllib.request.urlopen(base + "/missing")
             self.assertEqual(caught.exception.code, 404)
-            self.assertIn("not on the shelf", caught.exception.read().decode().lower())
+            page = caught.exception.read().decode().lower()
+            self.assertIn("not on the shelf", page)
+            self.assertIn('href="./"', page)
         finally:
             server.shutdown()
             server.server_close()
@@ -182,11 +186,13 @@ class ShelfTests(unittest.TestCase):
         (self.root / "shelf.js").write_text("/* js */\n", encoding="utf-8")
         (self.root / "favicon.svg").write_text("<svg></svg>\n", encoding="utf-8")
         (self.root / ".nojekyll").write_text("", encoding="utf-8")
+        (self.root / "_headers").write_text("/\n  Cache-Control: public, max-age=0\n", encoding="utf-8")
         (self.root / "fonts").mkdir()
         (self.root / "fonts/fraunces-latin.woff2").write_bytes(b"wOF2")
         dest = self.root / "_site"
         reports.stage(self.root, dest)
         self.assertTrue((dest / "index.html").is_file())
+        self.assertTrue((dest / "_headers").is_file())
         self.assertTrue((dest / "fonts/fraunces-latin.woff2").is_file())
         self.assertFalse((dest / "scripts").exists())
 
