@@ -1,0 +1,675 @@
+#!/usr/bin/env python3
+"""Add, remove, and rebuild the public reports shelf.
+
+The script uses only the Python standard library. A report is copied
+byte for byte into reports/<yyyy-mm>/<slug>/index.html. The manifest
+and the directory page are rewritten from that.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import html
+import json
+import re
+import shutil
+import sys
+import urllib.parse
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+CSS_SOURCE = Path(__file__).resolve().parent / "shelf.css"
+SITE_PREFIX = "/reports"
+MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+TITLE_MAX = 180
+SUMMARY_MAX = 400
+TYPE_MAX = 48
+SLUG_MAX = 80
+SLUG_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+FIELDS = ("title", "date", "type", "summary", "slug", "path")
+PUBLISHED = (
+    "index.html",
+    "404.html",
+    "shelf.css",
+    "shelf.js",
+    "favicon.svg",
+    "reports.json",
+    ".nojekyll",
+)
+
+
+class ReportsError(Exception):
+    """A problem with the shelf that the caller can fix."""
+
+
+def esc(value: str) -> str:
+    return html.escape(value, quote=True)
+
+
+def normalize_space(value: str) -> str:
+    return " ".join(value.split())
+
+
+def slugify(value: str) -> str:
+    text = value.casefold()
+    text = text.replace("&", " and ")
+    text = re.sub(r"[^a-z0-9]+", "-", text)
+    return text.strip("-")
+
+
+def parse_date(value: str) -> str:
+    value = value.strip()
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        raise ReportsError("the date must be written YYYY-MM-DD")
+    try:
+        dt.date.fromisoformat(value)
+    except ValueError as exc:
+        raise ReportsError("the date is not a real calendar day") from exc
+    return value
+
+
+def format_date(value: str) -> str:
+    year, month, day = value.split("-")
+    return f"{int(day)} {MONTHS[int(month) - 1]} {year}"
+
+
+def check_slug(slug: str) -> str:
+    slug = slug.strip()
+    if not SLUG_RE.fullmatch(slug) or len(slug) > SLUG_MAX:
+        raise ReportsError(
+            "a slug is lowercase words and numbers, joined by hyphens, "
+            f"at most {SLUG_MAX} characters"
+        )
+    return slug
+
+
+def check_text(label: str, value: str, limit: int) -> str:
+    text = normalize_space(value)
+    if not text:
+        raise ReportsError(f"pass a {label}")
+    if len(text) > limit:
+        raise ReportsError(f"the {label} is longer than {limit} characters")
+    return text
+
+
+def report_path(date: str, slug: str) -> str:
+    return f"reports/{date[:7]}/{slug}/index.html"
+
+
+def looks_like_html(raw: bytes) -> bool:
+    sample = raw.lstrip(b"\xef\xbb\xbf \t\r\n")[:4096].lower()
+    return b"<html" in sample or b"<!doctype html" in sample
+
+
+def load_manifest(root: Path) -> list[dict[str, str]]:
+    path = root / "reports.json"
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ReportsError(f"reports.json is not valid JSON ({exc})") from exc
+    if not isinstance(data, dict) or not isinstance(data.get("reports"), list):
+        raise ReportsError('reports.json must be an object with a "reports" list')
+    reports = []
+    for item in data["reports"]:
+        if not isinstance(item, dict):
+            raise ReportsError("each report in reports.json must be an object")
+        reports.append({key: str(item.get(key, "")) for key in FIELDS})
+    return reports
+
+
+def save_manifest(root: Path, reports: list[dict[str, str]]) -> None:
+    ordered = sorted(
+        reports,
+        key=lambda item: (-int(item["date"].replace("-", "")), item["title"].casefold(), item["slug"]),
+    )
+    payload = {"reports": [{key: item[key] for key in FIELDS} for item in ordered]}
+    text = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+    (root / "reports.json").write_text(text, encoding="utf-8", newline="\n")
+
+
+def kind_for(types: list[str]) -> dict[str, str]:
+    used: set[str] = set()
+    mapping: dict[str, str] = {}
+    for name in sorted(types, key=str.casefold):
+        base = slugify(name) or "type"
+        kind = base
+        number = 2
+        while kind in used:
+            kind = f"{base}-{number}"
+            number += 1
+        used.add(kind)
+        mapping[name] = kind
+    return mapping
+
+
+def filter_css(kinds: list[tuple[str, str]]) -> str:
+    """kinds is (id suffix, data-kind) pairs, including ('all', '')."""
+    rules = ["", "/* Type filters. Generated. */"]
+    for suffix, kind in kinds:
+        ident = f"kind-{suffix}"
+        rules.append(
+            f".shelf:has(#{ident}:checked) .bar label[for=\"{ident}\"] {{\n"
+            "  color: var(--ink);\n"
+            "  border-bottom-color: var(--accent);\n"
+            "}"
+        )
+        rules.append(
+            f"#{ident}:focus-visible + label {{\n"
+            "  outline: 2px solid var(--focus);\n"
+            "  outline-offset: 4px;\n"
+            "}"
+        )
+        if not kind:
+            continue
+        rules.append(
+            f".shelf:has(#{ident}:checked) .entry:not([data-kind=\"{kind}\"]) {{\n"
+            "  display: none;\n"
+            "}"
+        )
+        rules.append(
+            f".shelf:has(#{ident}:checked) .year:not(:has(.entry[data-kind=\"{kind}\"])) {{\n"
+            "  display: none;\n"
+            "}"
+        )
+        rules.append(
+            f".shelf:has(#{ident}:checked):not(:has(.entry[data-kind=\"{kind}\"])) .none {{\n"
+            "  display: block;\n"
+            "}"
+        )
+    return "\n".join(rules) + "\n"
+
+
+def render_catalog(reports: list[dict[str, str]]) -> tuple[str, str]:
+    if not reports:
+        body = """<div class="empty">
+  <p class="empty-title">Nothing on the shelf.</p>
+  <p class="empty-copy">A report is added when it is marked Public, and removed when that mark is cleared. Nothing is published here until then.</p>
+</div>"""
+        return body, ""
+
+    kinds = kind_for([item["type"] for item in reports])
+    counts: dict[str, int] = {}
+    for item in reports:
+        counts[item["type"]] = counts.get(item["type"], 0) + 1
+    type_names = sorted(counts, key=str.casefold)
+
+    controls = [
+        '<input class="kind" type="radio" name="kind" id="kind-all" checked>',
+        f'<label for="kind-all">All<span class="n">{len(reports)}</span></label>',
+    ]
+    css_kinds = [("all", "")]
+    for name in type_names:
+        kind = kinds[name]
+        controls.append(
+            f'<input class="kind" type="radio" name="kind" id="kind-{esc(kind)}">'
+        )
+        controls.append(
+            f'<label for="kind-{esc(kind)}">{esc(name)}<span class="n">{counts[name]}</span></label>'
+        )
+        css_kinds.append((kind, kind))
+
+    years: list[tuple[str, list[dict[str, str]]]] = []
+    for item in reports:
+        year = item["date"][:4]
+        if not years or years[-1][0] != year:
+            years.append((year, []))
+        years[-1][1].append(item)
+
+    sections = []
+    for year, items in years:
+        rows = []
+        for item in items:
+            parent = str(Path(item["path"]).parent.as_posix())
+            href = f"{SITE_PREFIX}/{parent}/"
+            kind = kinds[item["type"]]
+            rows.append(
+                "        <tr class=\"entry\" data-kind=\"{kind}\">\n"
+                "          <td class=\"when\"><time datetime=\"{date}\">{shown}</time></td>\n"
+                "          <td>\n"
+                "            <a class=\"title\" href=\"{href}\">{title}</a>\n"
+                "            <p class=\"summary\">{summary}</p>\n"
+                "          </td>\n"
+                "          <td class=\"kind\">{type_name}</td>\n"
+                "        </tr>".format(
+                    kind=esc(kind),
+                    date=esc(item["date"]),
+                    shown=esc(format_date(item["date"])),
+                    href=esc(href),
+                    title=esc(item["title"]),
+                    summary=esc(item["summary"]),
+                    type_name=esc(item["type"]),
+                )
+            )
+        sections.append(
+            f"""<section class="year">
+  <h2>{esc(year)}</h2>
+  <div class="table-wrap">
+    <table>
+      <caption class="visually-hidden">Reports from {esc(year)}, newest first</caption>
+      <thead>
+        <tr>
+          <th class="when" scope="col">Date</th>
+          <th scope="col">Report</th>
+          <th class="kind" scope="col">Type</th>
+        </tr>
+      </thead>
+      <tbody>
+{chr(10).join(rows)}
+      </tbody>
+    </table>
+  </div>
+</section>"""
+        )
+
+    body = """<div class="shelf">
+  <div class="bar" role="radiogroup" aria-label="Filter by type">
+    {controls}
+  </div>
+  <div class="catalog">
+    <p class="none">Nothing of this type.</p>
+    {sections}
+  </div>
+</div>""".format(
+        controls="\n    ".join(controls),
+        sections="\n    ".join(sections),
+    )
+    return body, filter_css(css_kinds)
+
+
+def page(body: str, title: str, description: str) -> str:
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="{esc(description)}">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ebe4d6" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#131210" media="(prefers-color-scheme: dark)">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; connect-src 'none'; object-src 'none'; frame-ancestors 'none'">
+<title>{esc(title)}</title>
+<link rel="icon" href="{SITE_PREFIX}/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="{SITE_PREFIX}/fonts/fraunces-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="{SITE_PREFIX}/shelf.css">
+<script src="{SITE_PREFIX}/shelf.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to reports</a>
+<header class="wrap">
+  <div class="mast">
+    <p class="who"><span class="tick" aria-hidden="true"></span>Prashanth K S</p>
+    <button class="theme" id="theme" type="button" aria-pressed="false">Dark</button>
+  </div>
+  <h1>Reports</h1>
+  <p class="lede">A public shelf of notes, briefings, and longer reports.</p>
+</header>
+<main class="wrap" id="main">
+{body}
+</main>
+<footer class="wrap colophon">
+  <div class="lines">
+    <p>Prashanth K S</p>
+    <p><a href="https://github.com/ksprashu/reports">Source</a><span aria-hidden="true"> · </span>No trackers</p>
+  </div>
+  <p class="credit">Set in Fraunces and IBM Plex Mono.</p>
+</footer>
+</body>
+</html>
+"""
+
+
+def write_pages(root: Path, reports: list[dict[str, str]]) -> None:
+    if not CSS_SOURCE.is_file():
+        raise ReportsError(f"missing {CSS_SOURCE}")
+    ordered = sorted(
+        reports,
+        key=lambda item: (-int(item["date"].replace("-", "")), item["title"].casefold(), item["slug"]),
+    )
+    body, filters = render_catalog(ordered)
+    index = "<!-- Generated by scripts/reports.py. Do not edit by hand. -->\n" + page(
+        body,
+        "Reports · Prashanth K S",
+        "Public reports by Prashanth K S.",
+    )
+    missing = page(
+        """<div class="empty">
+  <p class="empty-title">This page is not on the shelf.</p>
+  <p class="empty-copy"><a class="back" href="/reports/">Back to the reports</a></p>
+</div>""",
+        "Not on the shelf · Prashanth K S",
+        "That page is not on the public reports shelf.",
+    )
+    missing = "<!-- Generated by scripts/reports.py. Do not edit by hand. -->\n" + missing
+    css = (
+        "/* Generated by scripts/reports.py. Do not edit by hand. */\n\n"
+        + CSS_SOURCE.read_text(encoding="utf-8")
+        + filters
+    )
+    (root / "index.html").write_text(index, encoding="utf-8", newline="\n")
+    (root / "404.html").write_text(missing, encoding="utf-8", newline="\n")
+    (root / "shelf.css").write_text(css, encoding="utf-8", newline="\n")
+
+
+def found_reports(root: Path) -> set[str]:
+    base = root / "reports"
+    if not base.is_dir():
+        return set()
+    return {path.relative_to(root).as_posix() for path in base.rglob("index.html")}
+
+
+def check_reports(
+    root: Path,
+    reports: list[dict[str, str]],
+    ignore_paths: set[str] | None = None,
+) -> list[dict[str, str]]:
+    seen: set[str] = set()
+    cleaned = []
+    for item in reports:
+        for key in FIELDS:
+            if not str(item.get(key, "")).strip():
+                raise ReportsError(f"a report is missing {key}")
+        slug = check_slug(item["slug"])
+        date = parse_date(item["date"])
+        title = check_text("title", item["title"], TITLE_MAX)
+        summary = check_text("summary", item["summary"], SUMMARY_MAX)
+        type_name = check_text("type", item["type"], TYPE_MAX)
+        path = report_path(date, slug)
+        if item["path"] != path:
+            raise ReportsError(f"{slug} is filed at {item['path']}, expected {path}")
+        if slug in seen:
+            raise ReportsError(f"slug {slug} is listed twice")
+        seen.add(slug)
+        file_path = root / path
+        if not file_path.is_file():
+            raise ReportsError(f"missing {path}")
+        cleaned.append(
+            {
+                "title": title,
+                "date": date,
+                "type": type_name,
+                "summary": summary,
+                "slug": slug,
+                "path": path,
+            }
+        )
+    on_disk = found_reports(root) - (ignore_paths or set())
+    listed = {item["path"] for item in cleaned}
+    extra = sorted(on_disk - listed)
+    if extra:
+        raise ReportsError("report file with no manifest row: " + ", ".join(extra))
+    return cleaned
+
+
+def rebuild(root: Path) -> int:
+    reports = check_reports(root, load_manifest(root))
+    save_manifest(root, reports)
+    write_pages(root, reports)
+    return len(reports)
+
+
+def inside(root: Path, path: Path) -> Path:
+    root_r = root.resolve()
+    path_r = path.resolve()
+    if path_r != root_r and root_r not in path_r.parents:
+        raise ReportsError(f"refusing to touch {path}")
+    return path_r
+
+
+def remove_empty_parents(start: Path, stop: Path) -> None:
+    current = start
+    stop_r = stop.resolve()
+    while current.resolve() != stop_r:
+        parent = current.parent
+        if current.exists() and any(current.iterdir()):
+            return
+        if current.exists():
+            current.rmdir()
+        if parent == current:
+            return
+        current = parent
+
+
+def delete_report_file(root: Path, rel: str) -> None:
+    path = inside(root, root / rel)
+    reports_root = (root / "reports").resolve()
+    if reports_root not in path.parents and path != reports_root:
+        raise ReportsError(f"refusing to delete {rel}")
+    slug_dir = path.parent
+    if slug_dir.is_dir():
+        shutil.rmtree(slug_dir)
+    elif path.is_file():
+        path.unlink()
+    remove_empty_parents(slug_dir.parent, root)
+
+
+def add_report(
+    root: Path,
+    html_path: Path,
+    title: str,
+    date: str,
+    type_name: str,
+    summary: str,
+    slug: str | None,
+) -> tuple[str, str]:
+    title = check_text("title", title, TITLE_MAX)
+    summary = check_text("summary", summary, SUMMARY_MAX)
+    type_name = check_text("type", type_name, TYPE_MAX)
+    date = parse_date(date)
+    if slug is None:
+        slug = slugify(title)
+        if not slug:
+            raise ReportsError("could not make a slug from the title; pass --slug")
+    slug = check_slug(slug)
+
+    source = html_path.expanduser()
+    if not source.is_file():
+        raise ReportsError(f"no HTML file at {html_path}")
+    raw = source.read_bytes()
+    if not raw.strip():
+        raise ReportsError("the HTML file is empty")
+    if not looks_like_html(raw):
+        raise ReportsError("the file must be a standalone HTML document")
+
+    reports = load_manifest(root)
+    previous = next((item for item in reports if item["slug"] == slug), None)
+    ignore = {previous["path"]} if previous else set()
+    check_reports(root, [item for item in reports if item["slug"] != slug], ignore)
+
+    rel = report_path(date, slug)
+    dest = root / rel
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(raw)
+    if previous and previous["path"] != rel:
+        delete_report_file(root, previous["path"])
+
+    entry = {
+        "title": title,
+        "date": date,
+        "type": type_name,
+        "summary": summary,
+        "slug": slug,
+        "path": rel,
+    }
+    reports = [item for item in reports if item["slug"] != slug]
+    reports.append(entry)
+    save_manifest(root, reports)
+    write_pages(root, load_manifest(root))
+    return ("updated" if previous else "added"), rel
+
+
+def remove_report(root: Path, slug: str) -> None:
+    slug = check_slug(slug)
+    reports = load_manifest(root)
+    match = next((item for item in reports if item["slug"] == slug), None)
+    if match is None:
+        raise ReportsError(f"no report with slug {slug}")
+    delete_report_file(root, match["path"])
+    reports = [item for item in reports if item["slug"] != slug]
+    save_manifest(root, reports)
+    write_pages(root, load_manifest(root))
+
+
+def stage(root: Path, dest: Path) -> None:
+    dest = dest.resolve()
+    if dest == dest.anchor or dest.name != "_site":
+        raise ReportsError("the stage destination must be a folder named _site")
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.mkdir(parents=True)
+    for name in PUBLISHED:
+        source = root / name
+        if not source.is_file():
+            raise ReportsError(f"missing {name}; run rebuild first")
+        shutil.copyfile(source, dest / name)
+    fonts = root / "fonts"
+    if not fonts.is_dir():
+        raise ReportsError("missing fonts/")
+    shutil.copytree(fonts, dest / "fonts")
+    reports = root / "reports"
+    if reports.is_dir():
+        shutil.copytree(reports, dest / "reports")
+
+
+def make_server(root: Path, port: int) -> ThreadingHTTPServer:
+    class Handler(SimpleHTTPRequestHandler):
+        extensions_map = {
+            **SimpleHTTPRequestHandler.extensions_map,
+            ".woff2": "font/woff2",
+            ".svg": "image/svg+xml",
+            ".json": "application/json",
+        }
+
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, directory=str(root), **kwargs)
+
+        def _route(self) -> str:
+            parsed = urllib.parse.urlsplit(self.path)
+            path = parsed.path
+            if path == SITE_PREFIX:
+                return "redirect"
+            prefix = SITE_PREFIX + "/"
+            if path == prefix or path.startswith(prefix):
+                rel = path[len(SITE_PREFIX) :] or "/"
+                self.path = urllib.parse.urlunsplit(("", "", rel, parsed.query, ""))
+                return "local"
+            return "outside"
+
+        def do_GET(self):
+            routed = self._route()
+            if routed == "redirect":
+                self.send_response(301)
+                self.send_header("Location", SITE_PREFIX + "/")
+                self.end_headers()
+                return
+            if routed == "outside":
+                self.send_error(404)
+                return
+            super().do_GET()
+
+        def send_error(self, code, message=None, explain=None):
+            page_path = root / "404.html"
+            if code == 404 and page_path.is_file():
+                body = page_path.read_bytes()
+                self.send_response(404)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(body)
+                return
+            super().send_error(code, message, explain)
+
+    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+
+
+def serve(root: Path, port: int) -> None:
+    server = make_server(root, port)
+    bound = server.server_address[1]
+    print(f"Open http://127.0.0.1:{bound}/reports/")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopped.")
+    finally:
+        server.server_close()
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="reports.py",
+        description="Add, remove, and rebuild the public reports shelf.",
+        epilog=(
+            "examples:\n"
+            "  python3 scripts/reports.py add ./note.html --title \"A note\" "
+            "--date 2026-11-28 --type Note --summary \"One sentence.\"\n"
+            "  python3 scripts/reports.py remove a-note\n"
+            "  python3 scripts/reports.py rebuild\n"
+            "  python3 scripts/reports.py serve"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    commands = parser.add_subparsers(dest="cmd", required=True)
+
+    add = commands.add_parser("add", help="copy one HTML report onto the shelf")
+    add.add_argument("html", help="path to the finished HTML file")
+    add.add_argument("--title", required=True)
+    add.add_argument("--date", required=True, help="YYYY-MM-DD")
+    add.add_argument("--type", required=True, dest="type_name")
+    add.add_argument("--summary", required=True)
+    add.add_argument("--slug", help="lowercase words joined by hyphens")
+
+    remove = commands.add_parser("remove", help="take one report off the shelf")
+    remove.add_argument("slug")
+
+    commands.add_parser("rebuild", help="rewrite the directory from reports.json")
+
+    stage_cmd = commands.add_parser("stage", help="copy the publishable site into _site")
+    stage_cmd.add_argument("dest")
+
+    serve_cmd = commands.add_parser("serve", help="preview the shelf at /reports/")
+    serve_cmd.add_argument("--port", type=int, default=8000)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        if args.cmd == "add":
+            action, rel = add_report(
+                ROOT,
+                Path(args.html),
+                args.title,
+                args.date,
+                args.type_name,
+                args.summary,
+                args.slug,
+            )
+            print(f"{action} {rel}")
+        elif args.cmd == "remove":
+            remove_report(ROOT, args.slug)
+            print(f"removed {args.slug}")
+        elif args.cmd == "rebuild":
+            count = rebuild(ROOT)
+            print(f"rebuilt {count} reports")
+        elif args.cmd == "stage":
+            stage(ROOT, Path(args.dest))
+            print(f"staged {args.dest}")
+        elif args.cmd == "serve":
+            serve(ROOT, args.port)
+        else:
+            parser.error(f"unknown command {args.cmd}")
+    except ReportsError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
