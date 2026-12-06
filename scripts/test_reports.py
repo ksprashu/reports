@@ -290,6 +290,10 @@ class ShelfTests(unittest.TestCase):
         self.assertEqual(private.read_bytes(), before)
 
     def test_a_second_command_on_the_same_checkout_is_refused(self) -> None:
+        try:
+            import fcntl  # noqa: F401
+        except ImportError:
+            self.skipTest("shelf_lock takes no lock without fcntl")
         with reports.shelf_lock(self.root):
             with self.assertRaisesRegex(reports.ReportsError, "another reports.py command"):
                 with reports.shelf_lock(self.root):
