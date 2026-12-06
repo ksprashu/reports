@@ -17,6 +17,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -148,15 +149,24 @@ def save_manifest(root: Path, reports: list[dict[str, str]]) -> None:
     )
     payload = {"reports": [{key: item[key] for key in FIELDS} for item in ordered]}
     text = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
-    # Write a temporary file and swap it in, so a stop partway through never
-    # leaves a half-written manifest.
-    target = root / "reports.json"
-    temp = root / ".reports.json.tmp"
-    with temp.open("w", encoding="utf-8", newline="\n") as handle:
-        handle.write(text)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(temp, target)
+    write_atomically(root / "reports.json", text.encode("utf-8"))
+
+
+def write_atomically(target: Path, data: bytes) -> None:
+    # Write a fresh, uniquely named temporary file beside the target and swap
+    # it in, so a stop partway through never leaves the target empty or half
+    # written, and an old or planted temporary file is never reused.
+    fd, temp_name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
+    temp = Path(temp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, target)
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
 
 
 def refuse_links(root: Path, rel: str) -> None:
@@ -571,6 +581,9 @@ def remove_empty_parents(start: Path, stop: Path) -> None:
 def delete_report_file(root: Path, rel: str) -> None:
     if not REPORT_FILE.fullmatch(rel):
         raise ReportsError(f"refusing to delete {rel}")
+    # A linked slug folder could lead to another report's folder, and the
+    # whole folder is deleted below, so a path through any link is refused.
+    refuse_links(root, rel)
     path = inside(root, root / rel)
     top = (root / rel.split("/", 1)[0]).resolve()
     if top not in path.parents:
@@ -627,7 +640,9 @@ def add_report(
     refuse_links(root, rel)
     dest = root / rel
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_bytes(raw)
+    # The source may be the file being replaced, for example when a move is
+    # retried from its new copy, so the new copy is swapped in whole.
+    write_atomically(dest, raw)
     if previous and previous["path"] != rel:
         delete_report_file(root, previous["path"])
 
@@ -724,7 +739,17 @@ def make_server(root: Path, port: int) -> ThreadingHTTPServer:
 
 
 def serve(root: Path, port: int) -> None:
-    server = make_server(root, port)
+    # Serve a staged copy, never the checkout, so a report open in the
+    # preview cannot read Git metadata or any other file that is not part
+    # of the site.
+    with tempfile.TemporaryDirectory() as work:
+        site = Path(work) / "_site"
+        stage(root, site)
+        serve_folder(site, port)
+
+
+def serve_folder(site: Path, port: int) -> None:
+    server = make_server(site, port)
     bound = server.server_address[1]
     print(f"Open http://127.0.0.1:{bound}/")
     try:

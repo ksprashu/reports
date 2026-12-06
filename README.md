@@ -128,7 +128,12 @@ python3 scripts/reports.py remove some-slug
 
 Then commit and push the same way. The script deletes that report's folder, drops its row, and rewrites the directory. If the slug is not on the shelf, the command fails and changes nothing.
 
-If `add` or `remove` stops partway, for example when the machine shuts down, run the same command again. A repeated `remove` finishes a takedown. A repeated `add` finishes a move, but if the file you gave it was the old copy and it is already gone, give it the new copy instead, for example `private/<yyyy-mm>/<slug>/index.html` with the same flags. The script writes `reports.json` to a temporary file and swaps it in, so a stop never leaves it half written. If `reports.json` is ever broken anyway, for example by a hand edit, restore it with `git checkout -- reports.json`, run `python3 scripts/reports.py rebuild`, and fix whatever row or file it names before running `add` or `remove` again. Do not publish until the repeated command has succeeded.
+If `add` or `remove` stops partway, for example when the machine shuts down, run the same command again.
+
+- A repeated `remove` finishes a takedown that stopped before `reports.json` was saved. If it answers "no report with slug", the earlier run had already finished: run `git status` and check that the report's folder is deleted and `reports.json` changed, then publish.
+- A repeated `add` finishes a move. If the file you gave it was the old copy and it is already gone, give it the new copy instead, for example `private/<yyyy-mm>/<slug>/index.html` with the same flags.
+
+The script writes each report and `reports.json` to a temporary file and swaps it in, so a stop never leaves either one empty or half written, even when the file you gave `add` is the one being replaced. If `reports.json` is ever broken anyway, for example by a hand edit, restore it with `git checkout -- reports.json`, run `python3 scripts/reports.py rebuild`, and fix whatever row or file it names before running `add` or `remove` again. Do not publish until the repeated command has succeeded, or the `git status` check above shows the takedown finished.
 
 Do not edit `index.html`, `404.html`, `shelf.css`, `filters.css`, `private/index.html`, `private/filters.css`, or `sitemap.xml` by hand. The next rebuild replaces them. To change the list, use `add` or `remove`.
 
@@ -142,6 +147,8 @@ python3 scripts/reports.py serve
 ```
 
 Open <http://127.0.0.1:8000/> for the public directory and <http://127.0.0.1:8000/private/> for every report. That is the site root, the same shape as `reports.ksprashu.dev`. Ctrl-C stops the server.
+
+`serve` stages the site into a temporary folder first and serves only that copy, the same files Cloudflare Pages gets. A report open in the preview cannot reach `.git` or anything else in your checkout. Stop and start it again to see a change.
 
 This preview is a plain file server. It does not apply Cloudflare Access, so `/private/` is readable on your own machine. On `reports.ksprashu.dev`, `/private/` answers 403 until the request carries a valid Access token.
 

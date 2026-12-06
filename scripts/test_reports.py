@@ -254,8 +254,76 @@ class ShelfTests(unittest.TestCase):
 
     def test_manifest_write_leaves_no_temporary_file(self) -> None:
         self.add(title="Kept", slug="kept", visibility="public")
-        self.assertFalse((self.root / ".reports.json.tmp").exists())
+        self.assertEqual(list(self.root.glob(".reports.json*")), [])
         self.assertEqual(len(reports.load_manifest(self.root)), 1)
+
+    def test_a_planted_manifest_temporary_file_is_not_followed(self) -> None:
+        outside = self.root / "outside.txt"
+        outside.write_text("untouched\n", encoding="utf-8")
+        (self.root / ".reports.json.tmp").symlink_to(outside)
+        self.add(title="Kept", slug="kept", visibility="public")
+        self.assertEqual(outside.read_text(encoding="utf-8"), "untouched\n")
+        self.assertEqual(len(reports.load_manifest(self.root)), 1)
+
+    def test_a_failed_write_keeps_the_only_copy_whole(self) -> None:
+        self.add(title="Moving", slug="moving", visibility="public")
+        public = self.root / "reports/2026-11/moving/index.html"
+        private = self.root / "private/2026-11/moving/index.html"
+        private.parent.mkdir(parents=True)
+        shutil.copyfile(public, private)
+        shutil.rmtree(public.parent)
+        before = private.read_bytes()
+
+        def broken(_fd):
+            raise OSError("disk went away")
+
+        original = reports.os.fsync
+        reports.os.fsync = broken
+        try:
+            with self.assertRaises(OSError):
+                self.add(html_path=private, title="Moving", slug="moving", visibility="private")
+        finally:
+            reports.os.fsync = original
+        self.assertEqual(private.read_bytes(), before)
+        self.assertEqual(list(private.parent.glob(".index.html.*")), [])
+        self.add(html_path=private, title="Moving", slug="moving", visibility="private")
+        self.assertEqual(private.read_bytes(), before)
+
+    def test_remove_refuses_a_linked_slug_folder(self) -> None:
+        self.add(title="Other", slug="other", visibility="public")
+        self.add(title="Linked", slug="linked", visibility="public")
+        other = self.root / "reports/2026-11/other"
+        linked = self.root / "reports/2026-11/linked"
+        shutil.rmtree(linked)
+        linked.symlink_to(other, target_is_directory=True)
+        with self.assertRaisesRegex(reports.ReportsError, "passes through a link"):
+            reports.remove_report(self.root, "linked")
+        self.assertTrue((other / "index.html").is_file())
+
+    def test_preview_serves_a_staged_copy_not_the_checkout(self) -> None:
+        self.add(title="Open", slug="open", visibility="public")
+        for name in ("shelf.js", "favicon.svg", ".nojekyll", "_headers", "robots.txt", "_routes.json"):
+            (self.root / name).write_text("x\n", encoding="utf-8")
+        (self.root / "fonts").mkdir()
+        (self.root / "fonts/fraunces-latin.woff2").write_bytes(b"wOF2")
+        (self.root / ".git").mkdir()
+        (self.root / ".git/config").write_text("[core]\n", encoding="utf-8")
+        seen = {}
+
+        def fake(site, port):
+            seen["git"] = (site / ".git").exists()
+            seen["report"] = (site / "reports/2026-11/open/index.html").is_file()
+            seen["site"] = site
+
+        original = reports.serve_folder
+        reports.serve_folder = fake
+        try:
+            reports.serve(self.root, 0)
+        finally:
+            reports.serve_folder = original
+        self.assertEqual(seen["git"], False)
+        self.assertEqual(seen["report"], True)
+        self.assertFalse(seen["site"].exists())
 
     def test_a_move_whose_old_copy_is_gone_finishes_from_the_new_copy(self) -> None:
         self.add(title="Moving", slug="moving", visibility="public")
