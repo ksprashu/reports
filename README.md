@@ -25,7 +25,16 @@ Leave the Pages root directory as the repository root. `functions/` has to sit t
 
 `_headers` is copied into `_site`. It tells browsers to revalidate HTML on every visit, to keep `shelf.css`, `shelf.js`, and the icon for a week, and to keep the font files for a year. The stylesheet and the script are not fingerprinted, so a week is as long as they should sit. Everything under `/private/` is sent `X-Robots-Tag: noindex` and `Cache-Control: private, no-store`.
 
-`robots.txt` disallows `/private/`. `functions/private/_middleware.js` answers 403 for `/private/` and everything under it unless the request has a `Cf-Access-Jwt-Assertion` header. The middleware only checks that the header is present. It does not read the token. Cloudflare Access, configured separately in the dashboard, is what checks the person. `_routes.json` limits that function to `/private/`, so the public pages stay static files.
+`robots.txt` disallows `/private/`. `functions/private/_middleware.js` answers 403 for `/private/` and everything under it unless the request carries a valid Cloudflare Access token in its `Cf-Access-Jwt-Assertion` header. It checks the token's signature against the team's published keys, and checks its issuer, audience and expiry, so a request that reaches the site another way, such as the `*.pages.dev` address, cannot get in with a made-up header. Cloudflare Access, configured separately in the dashboard, is what signs the person in.
+
+The check needs two environment variables on the Pages project. If either is missing, every `/private/` request is refused.
+
+| Variable | Value |
+| --- | --- |
+| `ACCESS_TEAM_DOMAIN` | `https://<team>.cloudflareaccess.com`, the Zero Trust team domain |
+| `ACCESS_AUD` | the Application Audience (AUD) tag of the Access application for `/private/` |
+
+This repository must be private before any private report is committed. Cloudflare Access guards the website, not the source: in a public repository anyone could read `private/` on GitHub, and its history keeps a report even after it is removed. Cloudflare Pages builds from a private repository the same way. `_routes.json` limits that function to `/private/`, so the public pages stay static files.
 
 Cloudflare shows the DNS record for `reports.ksprashu.dev` when the custom domain is added. That record is separate from the records that already point `ksprashu.dev` at the personal site. Do not attach this project to `ksprashu.dev` itself, and do not turn on GitHub Pages for this repository.
 
@@ -47,15 +56,15 @@ shelf.js                                       light and dark, and clicking a ro
 robots.txt                                     disallows /private/
 _headers                                       cache rules, and noindex on /private/
 _routes.json                                   runs the Access check only on /private/
-functions/private/_middleware.js               403 unless the Access header is present
-reports.json                                   the manifest
+functions/private/_middleware.js               403 unless the Access token is valid
+reports.json                                   the manifest (kept in the repository, not published)
 reports/<yyyy-mm>/<slug>/index.html            one public report, copied as it arrived
 private/<yyyy-mm>/<slug>/index.html            one private report, copied as it arrived
 ```
 
 A report's HTML is stored as it arrived. The script does not open it and does not change it.
 
-`reports.json` is a list. Each item has `title`, `date`, `type`, `summary`, `slug`, `path`, and `visibility`. `visibility` is `public` or `private`. If it is missing, the next rebuild treats the report as private and rewrites the field. `path` is the file inside this repository. A public report is `reports/2026-11/some-slug/index.html`. A private report is `private/2026-11/some-slug/index.html`. Newest first.
+`reports.json` is a list. Each item has `title`, `date`, `type`, `summary`, `slug`, `path`, and `visibility`. `visibility` is `public` or `private`. If it is missing on a report filed under `private/`, the next rebuild treats the report as private and writes the field. If it is missing on a report filed under `reports/`, the rebuild stops and names the report, so a public report is never quietly hidden. Set the field to `public` or `private` and rebuild. `path` is the file inside this repository. A public report is `reports/2026-11/some-slug/index.html`. A private report is `private/2026-11/some-slug/index.html`. Newest first.
 
 The public page and the sitemap list public reports only. They do not link to `/private/` and they do not name a private report. The page at `/private/` lists every report.
 
@@ -101,7 +110,8 @@ python3 scripts/reports.py add path/to/report.html \
 5. Commit the files the script changed, including any it deleted, and push to `main`.
 
 ```bash
-git add -A -- index.html 404.html shelf.css filters.css sitemap.xml reports.json reports private
+git add -A -- index.html 404.html shelf.css filters.css sitemap.xml reports.json private
+if [ -e reports ] || [ -n "$(git ls-files reports)" ]; then git add -A -- reports; fi
 git commit -m "Publish: The title"
 git push origin main
 ```
@@ -129,7 +139,7 @@ python3 scripts/reports.py serve
 
 Open <http://127.0.0.1:8000/> for the public directory and <http://127.0.0.1:8000/private/> for every report. That is the site root, the same shape as `reports.ksprashu.dev`. Ctrl-C stops the server.
 
-This preview is a plain file server. It does not apply Cloudflare Access, so `/private/` is readable on your own machine. On `reports.ksprashu.dev`, `/private/` answers 403 until the request carries the Access header.
+This preview is a plain file server. It does not apply Cloudflare Access, so `/private/` is readable on your own machine. On `reports.ksprashu.dev`, `/private/` answers 403 until the request carries a valid Access token.
 
 `python3 scripts/test_reports.py` runs the checks. `node scripts/test_middleware.mjs` checks the 403.
 

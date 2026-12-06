@@ -28,6 +28,18 @@
         button.setAttribute("aria-label", dark ? "Switch to light mode" : "Switch to dark mode");
       }
 
+      // With no saved choice the page follows the system theme, so keep the
+      // button's label in step when that changes. Leave data-theme unset.
+      var system = window.matchMedia("(prefers-color-scheme: dark)");
+      var follow = function () {
+        paint();
+      };
+      if (system.addEventListener) {
+        system.addEventListener("change", follow);
+      } else if (system.addListener) {
+        system.addListener(follow);
+      }
+
       button.addEventListener("click", function () {
         var next = mode() === "dark" ? "light" : "dark";
         root.setAttribute("data-theme", next);

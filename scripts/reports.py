@@ -35,7 +35,6 @@ PUBLISHED = (
     "filters.css",
     "shelf.js",
     "favicon.svg",
-    "reports.json",
     "sitemap.xml",
     "robots.txt",
     "_headers",
@@ -135,7 +134,9 @@ def load_manifest(root: Path) -> list[dict[str, str]]:
     for item in data["reports"]:
         if not isinstance(item, dict):
             raise ReportsError("each report in reports.json must be an object")
-        reports.append({key: str(item.get(key, "")) for key in FIELDS})
+        reports.append(
+            {key: "" if item.get(key) is None else str(item.get(key)) for key in FIELDS}
+        )
     return reports
 
 
@@ -150,9 +151,10 @@ def save_manifest(root: Path, reports: list[dict[str, str]]) -> None:
 
 
 def kind_for(types: list[str]) -> dict[str, str]:
-    used: set[str] = set()
+    # "all" belongs to the fixed All control, so no type may take it.
+    used: set[str] = {"all"}
     mapping: dict[str, str] = {}
-    for name in sorted(types, key=str.casefold):
+    for name in sorted(set(types), key=str.casefold):
         base = slugify(name) or "type"
         kind = base
         number = 2
@@ -415,11 +417,14 @@ def write_pages(root: Path, reports: list[dict[str, str]]) -> None:
         page(
             """<div class="empty">
   <p class="empty-title">This page is not on the shelf.</p>
-  <p class="empty-copy"><a class="back" href="./">Back to the reports</a></p>
+  <p class="empty-copy"><a class="back" href="/">Back to the reports</a></p>
 </div>""",
             "Not on the shelf · Prashanth K S",
             "That page is not on the public reports shelf.",
             "A public shelf of notes, briefings, and longer reports.",
+            # The 404 page is served at whatever path was missing, so its
+            # links start at the site root. Every other page stays relative.
+            asset_prefix="/",
         )
     )
     css = (
@@ -481,6 +486,10 @@ def check_reports(
         summary = check_text("summary", item["summary"], SUMMARY_MAX)
         type_name = check_text("type", item["type"], TYPE_MAX)
         visibility = normalize_visibility(item.get("visibility", ""))
+        if not str(item.get("visibility", "")).strip() and item["path"].startswith("reports/"):
+            raise ReportsError(
+                f"{slug} is filed as public but has no visibility; set it to public or private"
+            )
         path = report_path(date, slug, visibility)
         if item["path"] != path:
             raise ReportsError(f"{slug} is filed at {item['path']}, expected {path}")
@@ -571,7 +580,7 @@ def add_report(
     date = parse_date(date)
     visibility = normalize_visibility(visibility)
     if slug is None:
-        slug = slugify(title)
+        slug = slugify(title)[:SLUG_MAX].strip("-")
         if not slug:
             raise ReportsError("could not make a slug from the title; pass --slug")
     slug = check_slug(slug)
@@ -587,8 +596,10 @@ def add_report(
 
     reports = load_manifest(root)
     previous = next((item for item in reports if item["slug"] == slug), None)
+    if previous and not REPORT_FILE.fullmatch(previous["path"]):
+        raise ReportsError(f"{slug} has an unexpected path {previous['path']}")
     ignore = {previous["path"]} if previous else set()
-    check_reports(root, [item for item in reports if item["slug"] != slug], ignore)
+    others = check_reports(root, [item for item in reports if item["slug"] != slug], ignore)
 
     rel = report_path(date, slug, visibility)
     dest = root / rel
@@ -606,10 +617,9 @@ def add_report(
         "path": rel,
         "visibility": visibility,
     }
-    reports = [item for item in reports if item["slug"] != slug]
-    reports.append(entry)
-    save_manifest(root, reports)
-    write_pages(root, load_manifest(root))
+    others.append(entry)
+    save_manifest(root, others)
+    write_pages(root, others)
     return ("updated" if previous else "added"), rel
 
 
@@ -619,10 +629,12 @@ def remove_report(root: Path, slug: str) -> None:
     match = next((item for item in reports if item["slug"] == slug), None)
     if match is None:
         raise ReportsError(f"no report with slug {slug}")
+    others = check_reports(
+        root, [item for item in reports if item["slug"] != slug], {match["path"]}
+    )
     delete_report_file(root, match["path"])
-    reports = [item for item in reports if item["slug"] != slug]
-    save_manifest(root, reports)
-    write_pages(root, load_manifest(root))
+    save_manifest(root, others)
+    write_pages(root, others)
 
 
 def stage(root: Path, dest: Path) -> None:

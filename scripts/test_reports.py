@@ -116,7 +116,9 @@ class ShelfTests(unittest.TestCase):
         self.assertEqual([item["slug"] for item in listed], ["kept"])
 
     def test_remove_clears_the_shelf(self) -> None:
-        self.add(slug="kept")
+        self.add(slug="kept", visibility="public")
+        self.assertTrue((self.root / "reports").exists())
+        self.assertIn("A note", (self.root / "index.html").read_text(encoding="utf-8"))
         reports.remove_report(self.root, "kept")
         self.assertFalse((self.root / "reports").exists())
         index = (self.root / "index.html").read_text(encoding="utf-8")
@@ -183,7 +185,8 @@ class ShelfTests(unittest.TestCase):
             self.assertEqual(caught.exception.code, 404)
             page = caught.exception.read().decode().lower()
             self.assertIn("not on the shelf", page)
-            self.assertIn('href="./"', page)
+            self.assertIn('<a class="back" href="/">', page)
+            self.assertIn('href="/shelf.css"', page)
         finally:
             server.shutdown()
             server.server_close()
@@ -207,6 +210,7 @@ class ShelfTests(unittest.TestCase):
         self.assertTrue((dest / "fonts/fraunces-latin.woff2").is_file())
         self.assertFalse((dest / "scripts").exists())
         self.assertFalse((dest / "functions").exists())
+        self.assertFalse((dest / "reports.json").exists())
 
 
     def test_public_page_omits_private_reports(self) -> None:
@@ -258,6 +262,47 @@ class ShelfTests(unittest.TestCase):
         self.assertEqual(data["reports"][0]["visibility"], "private")
         public = (self.root / "index.html").read_text(encoding="utf-8")
         self.assertNotIn("Unmarked note", public)
+
+    def test_public_report_without_visibility_is_refused(self) -> None:
+        self.add(title="Open note", slug="open-note", visibility="public")
+        data = json.loads((self.root / "reports.json").read_text(encoding="utf-8"))
+        del data["reports"][0]["visibility"]
+        (self.root / "reports.json").write_text(json.dumps(data), encoding="utf-8")
+        with self.assertRaisesRegex(reports.ReportsError, "no visibility"):
+            reports.rebuild(self.root)
+
+    def test_null_fields_are_missing(self) -> None:
+        self.add(slug="kept")
+        data = json.loads((self.root / "reports.json").read_text(encoding="utf-8"))
+        data["reports"][0]["title"] = None
+        (self.root / "reports.json").write_text(json.dumps(data), encoding="utf-8")
+        with self.assertRaisesRegex(reports.ReportsError, "missing title"):
+            reports.rebuild(self.root)
+
+    def test_types_share_one_filter(self) -> None:
+        self.add(title="One", slug="one", type_name="Brief", visibility="public")
+        self.add(title="Two", slug="two", type_name="Brief", visibility="public")
+        self.add(title="Three", slug="three", type_name="All", visibility="public")
+        index = (self.root / "index.html").read_text(encoding="utf-8")
+        self.assertEqual(index.count('id="kind-all"'), 1)
+        self.assertEqual(index.count('data-kind="brief"'), 2)
+        self.assertNotIn("brief-2", index)
+
+    def test_long_title_gets_a_short_slug(self) -> None:
+        title = "A very long report title " * 6
+        _, rel = self.add(title=title.strip())
+        slug = rel.split("/")[2]
+        self.assertLessEqual(len(slug), reports.SLUG_MAX)
+        self.assertFalse(slug.endswith("-"))
+
+    def test_add_keeps_normalized_rows(self) -> None:
+        self.add(title="Unmarked", slug="unmarked")
+        data = json.loads((self.root / "reports.json").read_text(encoding="utf-8"))
+        del data["reports"][0]["visibility"]
+        (self.root / "reports.json").write_text(json.dumps(data), encoding="utf-8")
+        self.add(title="Second", slug="second")
+        data = json.loads((self.root / "reports.json").read_text(encoding="utf-8"))
+        self.assertEqual({item["visibility"] for item in data["reports"]}, {"private"})
 
     def test_visibility_change_moves_the_file(self) -> None:
         self.add(slug="kept", visibility="private", title="First")

@@ -11,9 +11,6 @@
 /404.html
   Cache-Control: public, max-age=0, must-revalidate
 
-/reports.json
-  Cache-Control: public, max-age=0, must-revalidate
-
 /reports/*
   Cache-Control: public, max-age=0, must-revalidate
 
