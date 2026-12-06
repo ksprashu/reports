@@ -130,7 +130,7 @@ Then commit and push the same way. The script deletes that report's folder, drop
 
 Run one command at a time on a checkout. A second `add`, `remove`, `rebuild`, or `stage` started while one is still running stops with an error and changes nothing, so two runs cannot save stale copies of `reports.json` over each other.
 
-If `add` or `remove` stops partway, for example when the machine shuts down, run the same command again.
+If `add` or `remove` stops partway, for example when the machine shuts down, run the same command again, but only straight away and on the same checkout. First look at `git diff reports.json`: if anyone has run another command on that report since, its row shows their change, and repeating yours would undo it, for example by making a report public again after someone made it private. In that case do not repeat it; check the row and files by hand instead.
 
 - A repeated `remove` finishes a takedown that stopped before `reports.json` was saved. Before repeating one, run `git diff reports.json`: if that slug's row is already gone, the earlier run finished, and a repeat could take down a different report that has since reused the slug. If it answers "no report with slug", the earlier run had already finished: run `git status` and check that the report's folder is deleted and `reports.json` changed, then publish.
 - A repeated `add` finishes a move. If the file you gave it was the old copy and it is already gone, give it the new copy instead, for example `private/<yyyy-mm>/<slug>/index.html` with the same flags.
