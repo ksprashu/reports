@@ -257,6 +257,26 @@ class ShelfTests(unittest.TestCase):
         self.assertFalse((self.root / ".reports.json.tmp").exists())
         self.assertEqual(len(reports.load_manifest(self.root)), 1)
 
+    def test_a_move_whose_old_copy_is_gone_finishes_from_the_new_copy(self) -> None:
+        self.add(title="Moving", slug="moving", visibility="public")
+        public = self.root / "reports/2026-11/moving/index.html"
+        private = self.root / "private/2026-11/moving/index.html"
+        private.parent.mkdir(parents=True)
+        shutil.copyfile(public, private)
+        shutil.rmtree(public.parent)
+        self.add(html_path=private, title="Moving", slug="moving", visibility="private")
+        self.assertTrue(private.is_file())
+        self.assertEqual(reports.load_manifest(self.root)[0]["path"], "private/2026-11/moving/index.html")
+        self.assertEqual(reports.rebuild(self.root), 1)
+
+    def test_a_repeated_remove_finishes_after_the_pages_were_written(self) -> None:
+        self.add(title="Going", slug="going", visibility="public")
+        shutil.rmtree(self.root / "reports/2026-11/going")
+        reports.write_pages(self.root, [])
+        reports.remove_report(self.root, "going")
+        self.assertEqual(reports.load_manifest(self.root), [])
+        self.assertNotIn("going", (self.root / "index.html").read_text(encoding="utf-8"))
+
     def test_stage_refuses_a_linked_report_folder(self) -> None:
         self.add(title="Open", slug="open", visibility="public")
         self.add(title="Secret", slug="secret", visibility="private")

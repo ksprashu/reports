@@ -656,8 +656,10 @@ def remove_report(root: Path, slug: str) -> None:
         root, [item for item in reports if item["slug"] != slug], {match["path"]}
     )
     delete_report_file(root, match["path"])
-    save_manifest(root, others)
+    # Pages first, manifest last: until the manifest is saved the slug is
+    # still listed, so a repeated remove can finish the takedown.
     write_pages(root, others)
+    save_manifest(root, others)
 
 
 def stage(root: Path, dest: Path) -> None:
