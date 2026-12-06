@@ -130,7 +130,7 @@ Then commit and push the same way. The script deletes that report's folder, drop
 
 Run one command at a time on a checkout. A second `add`, `remove`, `rebuild`, or `stage` started while one is still running stops with an error and changes nothing, so two runs cannot save stale copies of `reports.json` over each other.
 
-If `add` or `remove` stops partway, for example when the machine shuts down, run the same command again, but only straight away and on the same checkout. First look at `git diff reports.json`: if anyone has run another command on that report since, its row shows their change, and repeating yours would undo it, for example by making a report public again after someone made it private. In that case do not repeat it; check the row and files by hand instead.
+If `add` or `remove` stops partway, for example when the machine shuts down, run the same command again, but only straight away, on the same checkout, and only when you know nobody has run another command on that report since. A later change can be hidden from `git diff reports.json`, for example when it is staged or keeps the same row, and repeating yours would undo it, for example by making a report public again after someone made it private. If you are not sure, do not repeat it; check the row and files by hand instead.
 
 - A repeated `remove` finishes a takedown that stopped before `reports.json` was saved. Before repeating one, run `git diff reports.json`: if that slug's row is already gone, the earlier run finished, and a repeat could take down a different report that has since reused the slug. If it answers "no report with slug", the earlier run had already finished: run `git status` and check that the report's folder is deleted and `reports.json` changed, then publish.
 - A repeated `add` finishes a move. If the file you gave it was the old copy and it is already gone, give it the new copy instead, for example `private/<yyyy-mm>/<slug>/index.html` with the same flags.
@@ -140,14 +140,15 @@ The script writes each report and `reports.json` to a temporary file and swaps i
 If `reports.json` is ever broken anyway, for example by a hand edit, rebuild it from the last commit and then replay your uncommitted changes. Do not publish until the last step passes.
 
 1. Keep the broken copy, because it holds the rows you added or changed since the last commit: `cp reports.json reports.json.bak`.
-2. Restore the committed manifest: `git checkout -- reports.json`.
-3. Bring back any committed report file that a remove or a move deleted since then, and nothing else: `git ls-files --deleted -- reports private | xargs -r git checkout --`.
-4. List the report files the committed manifest does not know about: `git ls-files --others --exclude-standard -- reports private`. Move each one out of the repository to a folder that only you can read, because a private report must not end up anywhere shared. Every report file is called `index.html`, so name each copy after its slug, for example `mv private/2026-11/some-slug/index.html ~/report-recovery/some-slug.html`.
-5. Run `python3 scripts/reports.py rebuild`. It should now pass, because the files match the committed manifest.
-6. Replay your changes one at a time, comparing the two manifests with `git diff --no-index reports.json reports.json.bak`:
-   - For each row that is new in `reports.json.bak` or differs from the committed one, run `add` with that row's title, date, type, summary, slug, and visibility. Give it the copy you moved out in step 4 if there is one, otherwise the file at the row's committed path.
+2. Unstage everything under the shelf, so staged and unstaged changes are handled alike. This leaves your files as they are: `git reset -q -- reports.json reports private`.
+3. Restore the manifest from the last commit: `git checkout HEAD -- reports.json`. Keep `reports.json.bak` until the last step.
+4. Bring back any committed report file that a remove or a move deleted since then, and nothing else: `git ls-files --deleted -- reports private | xargs -r git checkout --`.
+5. List the report files the committed manifest does not know about: `git ls-files --others --exclude-standard -- reports private`. Move each one out of the repository to a folder that only you can read, because a private report must not end up anywhere shared. Every report file is called `index.html`, so name each copy after its slug, for example `mv private/2026-11/some-slug/index.html ~/report-recovery/some-slug.html`.
+6. Run `python3 scripts/reports.py rebuild`. It should now pass, because the files match the committed manifest.
+7. Replay your changes one at a time, comparing the two manifests with `git diff --no-index reports.json reports.json.bak`:
+   - For each row that is new in `reports.json.bak` or differs from the committed one, run `add` with that row's title, date, type, summary, slug, and visibility. Give it the copy you moved out in step 5 if there is one, otherwise the file at the row's committed path.
    - For each row that is in `reports.json` but not in `reports.json.bak`, run `remove <slug>`.
-7. Run `rebuild` once more. When it passes, delete `reports.json.bak` and the moved copies, then publish.
+8. Run `rebuild` once more. When it passes, delete `reports.json.bak` and the moved copies, then publish.
 
 Do not edit `index.html`, `404.html`, `shelf.css`, `filters.css`, `private/index.html`, `private/filters.css`, or `sitemap.xml` by hand. The next rebuild replaces them. To change the list, use `add` or `remove`.
 
