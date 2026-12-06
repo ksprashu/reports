@@ -93,4 +93,10 @@ assert.equal(allowed.body, "secret page");
 assert.equal(allowed.body.includes(valid), false);
 assert.ok(certFetches >= 1);
 
+const before = certFetches;
+for (let i = 0; i < 5; i += 1) {
+  refused(await call({ "Cf-Access-Jwt-Assertion": await token(good, claims, `made-up-${i}`) }));
+}
+assert.equal(certFetches, before, "unknown key ids within the cooldown must not refetch");
+
 console.log("middleware ok");

@@ -14,7 +14,11 @@
 // Do not log or echo the header.
 
 const KEY_TTL_MS = 60 * 60 * 1000;
-let keyCache = { url: "", keys: [], until: 0 };
+// An unknown key id forces a refetch at most this often, so a stream of
+// made-up tokens cannot turn into a stream of requests to Access.
+const REFRESH_COOLDOWN_MS = 60 * 1000;
+let keyCache = { url: "", keys: [], until: 0, fetchedAt: 0 };
+let inFlight = null;
 
 function forbidden() {
   return new Response("Forbidden", {
@@ -54,15 +58,27 @@ function teamOrigin(value) {
 
 async function accessKeys(team, refresh) {
   const url = `${team}/cdn-cgi/access/certs`;
-  if (!refresh && keyCache.url === url && Date.now() < keyCache.until) {
+  const cached = keyCache.url === url;
+  const now = Date.now();
+  if (cached && now < keyCache.until && (!refresh || now - keyCache.fetchedAt < REFRESH_COOLDOWN_MS)) {
     return keyCache.keys;
   }
-  const response = await fetch(url);
-  if (!response.ok) throw new Error("could not load Access keys");
-  const body = await response.json();
-  const keys = Array.isArray(body.keys) ? body.keys : [];
-  keyCache = { url, keys, until: Date.now() + KEY_TTL_MS };
-  return keys;
+  if (inFlight && inFlight.url === url) return inFlight.promise;
+  const promise = (async () => {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error("could not load Access keys");
+    const body = await response.json();
+    const keys = Array.isArray(body.keys) ? body.keys : [];
+    const fetchedAt = Date.now();
+    keyCache = { url, keys, until: fetchedAt + KEY_TTL_MS, fetchedAt };
+    return keys;
+  })();
+  inFlight = { url, promise };
+  try {
+    return await promise;
+  } finally {
+    if (inFlight && inFlight.promise === promise) inFlight = null;
+  }
 }
 
 async function verify(token, team, audience) {

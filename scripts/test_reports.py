@@ -212,6 +212,22 @@ class ShelfTests(unittest.TestCase):
         self.assertFalse((dest / "functions").exists())
         self.assertFalse((dest / "reports.json").exists())
 
+    def test_stage_copies_only_listed_reports(self) -> None:
+        self.add(title="Listed", slug="listed", visibility="public")
+        (self.root / "shelf.js").write_text("/* js */\n", encoding="utf-8")
+        (self.root / "favicon.svg").write_text("<svg></svg>\n", encoding="utf-8")
+        (self.root / ".nojekyll").write_text("", encoding="utf-8")
+        (self.root / "_headers").write_text("/\n", encoding="utf-8")
+        (self.root / "robots.txt").write_text("User-agent: *\n", encoding="utf-8")
+        (self.root / "_routes.json").write_text("{}\n", encoding="utf-8")
+        (self.root / "fonts").mkdir()
+        (self.root / "fonts/fraunces-latin.woff2").write_bytes(b"wOF2")
+        (self.root / "reports/2026-11/listed/notes.txt").write_text("stray", encoding="utf-8")
+        dest = self.root / "_site"
+        reports.stage(self.root, dest)
+        self.assertTrue((dest / "reports/2026-11/listed/index.html").is_file())
+        self.assertFalse((dest / "reports/2026-11/listed/notes.txt").exists())
+
 
     def test_public_page_omits_private_reports(self) -> None:
         self.add(

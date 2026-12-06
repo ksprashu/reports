@@ -644,22 +644,30 @@ def stage(root: Path, dest: Path) -> None:
     if dest.exists():
         shutil.rmtree(dest)
     dest.mkdir(parents=True)
+    def copy(rel: str) -> None:
+        # Copy one regular file. A link could point at something that is
+        # not meant to be published, so links are refused.
+        source = root / rel
+        if source.is_symlink() or not source.is_file():
+            raise ReportsError(f"missing {rel}; run rebuild first")
+        target = dest / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+
     for name in PUBLISHED:
-        source = root / name
-        if not source.is_file():
-            raise ReportsError(f"missing {name}; run rebuild first")
-        shutil.copyfile(source, dest / name)
+        copy(name)
     fonts = root / "fonts"
-    if not fonts.is_dir():
+    if not fonts.is_dir() or fonts.is_symlink():
         raise ReportsError("missing fonts/")
-    shutil.copytree(fonts, dest / "fonts")
-    reports = root / "reports"
-    if reports.is_dir():
-        shutil.copytree(reports, dest / "reports")
-    private = root / "private"
-    if not (private / "index.html").is_file():
-        raise ReportsError("missing private/index.html; run rebuild first")
-    shutil.copytree(private, dest / "private")
+    for path in sorted(fonts.iterdir()):
+        if path.suffix in {".woff2", ".txt"}:
+            copy(f"fonts/{path.name}")
+    copy("private/index.html")
+    copy("private/filters.css")
+    # Only reports listed in the manifest are published, so a stray file
+    # under reports/ or private/ never reaches the site.
+    for item in check_reports(root, load_manifest(root)):
+        copy(item["path"])
 
 
 def make_server(root: Path, port: int) -> ThreadingHTTPServer:
