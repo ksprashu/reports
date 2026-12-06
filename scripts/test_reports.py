@@ -228,6 +228,29 @@ class ShelfTests(unittest.TestCase):
         self.assertTrue((dest / "reports/2026-11/listed/index.html").is_file())
         self.assertFalse((dest / "reports/2026-11/listed/notes.txt").exists())
 
+    def test_stage_writes_the_catalog_from_the_manifest_not_stale_pages(self) -> None:
+        self.add(title="Going private", slug="going-private", visibility="public")
+        for name, text in {
+            "shelf.js": "/* js */\n", "favicon.svg": "<svg></svg>\n", ".nojekyll": "",
+            "_headers": "/\n", "robots.txt": "User-agent: *\n", "_routes.json": "{}\n",
+        }.items():
+            (self.root / name).write_text(text, encoding="utf-8")
+        (self.root / "fonts").mkdir()
+        (self.root / "fonts/fraunces-latin.woff2").write_bytes(b"wOF2")
+        stale_index = (self.root / "index.html").read_text(encoding="utf-8")
+        stale_sitemap = (self.root / "sitemap.xml").read_text(encoding="utf-8")
+        self.assertIn("going-private", stale_index)
+        # A move to private that saved the manifest but stopped before the
+        # catalog was rewritten: the checkout still has the public pages.
+        self.add(title="Going private", slug="going-private", visibility="private")
+        (self.root / "index.html").write_text(stale_index, encoding="utf-8")
+        (self.root / "sitemap.xml").write_text(stale_sitemap, encoding="utf-8")
+        dest = self.root / "_site"
+        reports.stage(self.root, dest)
+        self.assertNotIn("going-private", (dest / "index.html").read_text(encoding="utf-8"))
+        self.assertNotIn("going-private", (dest / "sitemap.xml").read_text(encoding="utf-8"))
+        self.assertIn("going-private", (dest / "private/index.html").read_text(encoding="utf-8"))
+
     def test_an_interrupted_move_can_be_finished_by_running_add_again(self) -> None:
         self.add(title="Moving", slug="moving", visibility="public")
         public = self.root / "reports/2026-11/moving/index.html"

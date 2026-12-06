@@ -44,6 +44,10 @@ PUBLISHED = (
     "_routes.json",
     ".nojekyll",
 )
+# Written by write_pages. stage writes these fresh rather than copying them.
+GENERATED = frozenset(
+    {"index.html", "404.html", "shelf.css", "filters.css", "sitemap.xml"}
+)
 SITE_ORIGIN = "https://reports.ksprashu.dev"
 REPORT_FILE = re.compile(
     r"(reports|private)/\d{4}-\d{2}/[a-z0-9]+(?:-[a-z0-9]+)*/index\.html"
@@ -720,20 +724,24 @@ def stage(root: Path, dest: Path) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
 
+    # The catalog pages are written fresh from the manifest instead of
+    # copied, so a stage after an interrupted add or remove never publishes
+    # a stale index or sitemap that still lists a report as public.
+    listed = check_reports(root, load_manifest(root))
     for name in PUBLISHED:
-        copy(name)
+        if name not in GENERATED:
+            copy(name)
     fonts = root / "fonts"
     if not fonts.is_dir() or fonts.is_symlink():
         raise ReportsError("missing fonts/")
     for path in sorted(fonts.iterdir()):
         if path.suffix in {".woff2", ".txt"}:
             copy(f"fonts/{path.name}")
-    copy("private/index.html")
-    copy("private/filters.css")
     # Only reports listed in the manifest are published, so a stray file
     # under reports/ or private/ never reaches the site.
-    for item in check_reports(root, load_manifest(root)):
+    for item in listed:
         copy(item["path"])
+    write_pages(dest, listed)
 
 
 def make_server(root: Path, port: int) -> ThreadingHTTPServer:

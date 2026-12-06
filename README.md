@@ -139,15 +139,15 @@ The script writes each report and `reports.json` to a temporary file and swaps i
 
 If `reports.json` is ever broken anyway, for example by a hand edit, rebuild it from the last commit and then replay your uncommitted changes. Do not publish until the last step passes.
 
-1. Keep the broken copy, because it holds the rows you added or changed since the last commit: `cp reports.json reports.json.bak`.
+1. Keep the broken copy, because it holds the rows you added or changed since the last commit: `cp reports.json reports.json.bak`. Make a folder that only you can read for the copies the next steps keep: `mkdir -m 700 ~/report-recovery`. Step 2 drops staged copies, so first save any report whose staged copy differs from the file on disk: for each path that `git diff --name-only -- reports private` lists, run `git show :<path> > ~/report-recovery/<slug>.staged.html`.
 2. Unstage everything under the shelf, so staged and unstaged changes are handled alike. This leaves your files as they are: `git reset -q -- reports.json reports private`.
 3. Restore the manifest from the last commit: `git checkout HEAD -- reports.json`. Keep `reports.json.bak` until the last step.
 4. Bring back any committed report file that a remove or a move deleted since then, and nothing else: `git ls-files --deleted -- reports private | xargs -r git checkout --`.
 5. List the report files the committed manifest does not know about: `git ls-files --others --exclude-standard -- reports private`. Move each one out of the repository to a folder that only you can read, because a private report must not end up anywhere shared. Every report file is called `index.html`, so name each copy after its slug, for example `mv private/2026-11/some-slug/index.html ~/report-recovery/some-slug.html`.
 6. Run `python3 scripts/reports.py rebuild`. It should now pass, because the files match the committed manifest.
 7. Replay your changes one at a time, comparing the two manifests with `git diff --no-index reports.json reports.json.bak`:
-   - For each row that is new in `reports.json.bak` or differs from the committed one, run `add` with that row's title, date, type, summary, slug, and visibility. Give it the copy you moved out in step 5 if there is one, otherwise the file at the row's committed path.
-   - For each row that is in `reports.json` but not in `reports.json.bak`, run `remove <slug>`.
+   - For each row that is new in `reports.json.bak` or differs from the committed one, run `add` with that row's title, date, type, summary, slug, and visibility. Give it the copy you saved in step 1 or moved out in step 5 if there is one (the staged copy from step 1 is the newer one), otherwise the file at the row's committed path.
+   - For each row that is in `reports.json` but not in `reports.json.bak`, run `remove <slug>` only if you know you took that report down since the last commit, for example because step 4 brought its file back or you remember running `remove`. A broken backup can lose rows, or be empty, by accident, so a missing row alone is never a reason to take a report down.
 8. Run `rebuild` once more. When it passes, delete `reports.json.bak` and the moved copies, then publish.
 
 Do not edit `index.html`, `404.html`, `shelf.css`, `filters.css`, `private/index.html`, `private/filters.css`, or `sitemap.xml` by hand. The next rebuild replaces them. To change the list, use `add` or `remove`.
