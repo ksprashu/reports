@@ -241,6 +241,22 @@ class ShelfTests(unittest.TestCase):
         self.assertTrue(private.is_file())
         self.assertEqual(reports.rebuild(self.root), 1)
 
+    def test_add_refuses_a_link_at_the_new_path(self) -> None:
+        self.add(title="Secret", slug="secret", visibility="private")
+        secret = self.root / "private/2026-11/secret/index.html"
+        before = secret.read_bytes()
+        linked = self.root / "reports/2026-11/trap"
+        linked.mkdir(parents=True)
+        (linked / "index.html").symlink_to(secret)
+        with self.assertRaisesRegex(reports.ReportsError, "passes through a link"):
+            self.add(title="Trap", slug="trap", visibility="public")
+        self.assertEqual(secret.read_bytes(), before)
+
+    def test_manifest_write_leaves_no_temporary_file(self) -> None:
+        self.add(title="Kept", slug="kept", visibility="public")
+        self.assertFalse((self.root / ".reports.json.tmp").exists())
+        self.assertEqual(len(reports.load_manifest(self.root)), 1)
+
     def test_stage_refuses_a_linked_report_folder(self) -> None:
         self.add(title="Open", slug="open", visibility="public")
         self.add(title="Secret", slug="secret", visibility="private")

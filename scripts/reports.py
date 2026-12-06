@@ -13,6 +13,7 @@ import argparse
 import datetime as dt
 import html
 import json
+import os
 import re
 import shutil
 import sys
@@ -147,7 +148,25 @@ def save_manifest(root: Path, reports: list[dict[str, str]]) -> None:
     )
     payload = {"reports": [{key: item[key] for key in FIELDS} for item in ordered]}
     text = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
-    (root / "reports.json").write_text(text, encoding="utf-8", newline="\n")
+    # Write a temporary file and swap it in, so a stop partway through never
+    # leaves a half-written manifest.
+    target = root / "reports.json"
+    temp = root / ".reports.json.tmp"
+    with temp.open("w", encoding="utf-8", newline="\n") as handle:
+        handle.write(text)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temp, target)
+
+
+def refuse_links(root: Path, rel: str) -> None:
+    # A link anywhere on the way to a report file could point at another
+    # report, including a private one, so a path through any link is refused.
+    current = root
+    for part in Path(rel).parts:
+        current = current / part
+        if current.is_symlink():
+            raise ReportsError(f"{rel} passes through a link; links are refused")
 
 
 def kind_for(types: list[str]) -> dict[str, str]:
@@ -605,6 +624,7 @@ def add_report(
     ignore = {rel} | ({previous["path"]} if previous else set())
     others = check_reports(root, [item for item in reports if item["slug"] != slug], ignore)
 
+    refuse_links(root, rel)
     dest = root / rel
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(raw)
@@ -648,14 +668,8 @@ def stage(root: Path, dest: Path) -> None:
         shutil.rmtree(dest)
     dest.mkdir(parents=True)
     def copy(rel: str) -> None:
-        # Copy one regular file. A link anywhere on the way to it could point
-        # at something that is not meant to be published, such as a private
-        # report, so a path that passes through any link is refused.
-        current = root
-        for part in Path(rel).parts:
-            current = current / part
-            if current.is_symlink():
-                raise ReportsError(f"{rel} passes through a link; links are refused")
+        # Copy one regular file, never through a link.
+        refuse_links(root, rel)
         source = root / rel
         if not source.is_file():
             raise ReportsError(f"missing {rel}; run rebuild first")
