@@ -154,7 +154,7 @@ def kind_for(types: list[str]) -> dict[str, str]:
     # "all" belongs to the fixed All control, so no type may take it.
     used: set[str] = {"all"}
     mapping: dict[str, str] = {}
-    for name in sorted(set(types), key=str.casefold):
+    for name in sorted(set(types), key=lambda name: (name.casefold(), name)):
         base = slugify(name) or "type"
         kind = base
         number = 2
@@ -227,7 +227,7 @@ def render_catalog(reports: list[dict[str, str]], here: str) -> str:
     counts: dict[str, int] = {}
     for item in reports:
         counts[item["type"]] = counts.get(item["type"], 0) + 1
-    type_names = sorted(counts, key=str.casefold)
+    type_names = sorted(counts, key=lambda name: (name.casefold(), name))
 
     controls = [
         '<input class="kind" type="radio" name="kind" id="kind-all" checked>',
@@ -447,7 +447,7 @@ def types_css(reports: list[dict[str, str]]) -> str:
         return "/* No type filters while this list is empty. */\n"
     kinds = kind_for([item["type"] for item in reports])
     css_kinds = [("all", "")]
-    for name in sorted({item["type"] for item in reports}, key=str.casefold):
+    for name in sorted({item["type"] for item in reports}, key=lambda name: (name.casefold(), name)):
         kind = kinds[name]
         css_kinds.append((kind, kind))
     return filter_css(css_kinds)

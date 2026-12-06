@@ -288,6 +288,24 @@ class ShelfTests(unittest.TestCase):
         self.assertEqual(index.count('data-kind="brief"'), 2)
         self.assertNotIn("brief-2", index)
 
+    def test_case_only_types_are_stable(self) -> None:
+        self.assertEqual(reports.kind_for(["note", "Note"]), reports.kind_for(["Note", "note"]))
+        self.assertEqual(reports.kind_for(["note", "Note"]), {"Note": "note", "note": "note-2"})
+
+    def test_public_row_without_visibility_can_move_to_private(self) -> None:
+        self.add(title="Open note", slug="open-note", visibility="public")
+        data = json.loads((self.root / "reports.json").read_text(encoding="utf-8"))
+        del data["reports"][0]["visibility"]
+        (self.root / "reports.json").write_text(json.dumps(data), encoding="utf-8")
+        self.add(
+            html_path=self.root / "reports/2026-11/open-note/index.html",
+            title="Open note",
+            slug="open-note",
+            visibility="private",
+        )
+        self.assertFalse((self.root / "reports").exists())
+        self.assertEqual(reports.rebuild(self.root), 1)
+
     def test_long_title_gets_a_short_slug(self) -> None:
         title = "A very long report title " * 6
         _, rel = self.add(title=title.strip())

@@ -64,7 +64,7 @@ private/<yyyy-mm>/<slug>/index.html            one private report, copied as it 
 
 A report's HTML is stored as it arrived. The script does not open it and does not change it.
 
-`reports.json` is a list. Each item has `title`, `date`, `type`, `summary`, `slug`, `path`, and `visibility`. `visibility` is `public` or `private`. If it is missing on a report filed under `private/`, the next rebuild treats the report as private and writes the field. If it is missing on a report filed under `reports/`, the rebuild stops and names the report, so a public report is never quietly hidden. Set the field to `public` or `private` and rebuild. `path` is the file inside this repository. A public report is `reports/2026-11/some-slug/index.html`. A private report is `private/2026-11/some-slug/index.html`. Newest first.
+`reports.json` is an object with one key, `reports`, whose value is a list: `{"reports": [ ... ]}`. Each item in that list has `title`, `date`, `type`, `summary`, `slug`, `path`, and `visibility`. `visibility` is `public` or `private`. If it is missing on a report filed under `private/`, the next rebuild treats the report as private and writes the field. If it is missing on a report filed under `reports/`, the rebuild stops and names the report, so a public report is never quietly hidden. To keep it public, set the field to `public` and rebuild. To make it private, move it with `add` instead of editing the field, because the file has to move too: run `python3 scripts/reports.py add reports/<yyyy-mm>/<slug>/index.html --slug <slug> --visibility private` with its existing title, date, type and summary. The script copies the file to `private/`, deletes the old folder and rewrites the row. `path` is the file inside this repository. A public report is `reports/2026-11/some-slug/index.html`. A private report is `private/2026-11/some-slug/index.html`. Newest first.
 
 The public page and the sitemap list public reports only. They do not link to `/private/` and they do not name a private report. The page at `/private/` lists every report.
 
@@ -110,7 +110,7 @@ python3 scripts/reports.py add path/to/report.html \
 5. Commit the files the script changed, including any it deleted, and push to `main`.
 
 ```bash
-git add -A -- index.html 404.html shelf.css filters.css sitemap.xml reports.json private
+git add -A -- index.html 404.html shelf.css scripts/shelf.css filters.css sitemap.xml reports.json private
 if [ -e reports ] || [ -n "$(git ls-files reports)" ]; then git add -A -- reports; fi
 git commit -m "Publish: The title"
 git push origin main
