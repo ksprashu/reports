@@ -14,10 +14,15 @@
 // Do not log or echo the header.
 
 const KEY_TTL_MS = 60 * 60 * 1000;
-// An unknown key id forces a refetch at most this often, so a stream of
-// made-up tokens cannot turn into a stream of requests to Access.
+// A token whose key id is not in the cache forces a refetch, because Access
+// rotates its signing key. Forced refetches are counted from the last forced
+// attempt, not from the last scheduled fetch, so a key that appears just
+// after a scheduled fetch is still picked up on its first use. They happen at
+// most this often, whether they succeed or fail, so a stream of made-up
+// tokens cannot turn into a stream of requests to Access.
 const REFRESH_COOLDOWN_MS = 60 * 1000;
-let keyCache = { url: "", keys: [], until: 0, fetchedAt: 0 };
+let keyCache = { url: "", keys: [], until: 0 };
+let lastForcedAt = -Infinity;
 let inFlight = null;
 
 function forbidden() {
@@ -56,29 +61,36 @@ function teamOrigin(value) {
   return url.origin;
 }
 
-async function accessKeys(team, refresh) {
-  const url = `${team}/cdn-cgi/access/certs`;
-  const cached = keyCache.url === url;
-  const now = Date.now();
-  if (cached && now < keyCache.until && (!refresh || now - keyCache.fetchedAt < REFRESH_COOLDOWN_MS)) {
-    return keyCache.keys;
-  }
+function loadKeys(url) {
+  // One fetch at a time per team; callers that arrive meanwhile share it.
   if (inFlight && inFlight.url === url) return inFlight.promise;
   const promise = (async () => {
     const response = await fetch(url);
     if (!response.ok) throw new Error("could not load Access keys");
     const body = await response.json();
     const keys = Array.isArray(body.keys) ? body.keys : [];
-    const fetchedAt = Date.now();
-    keyCache = { url, keys, until: fetchedAt + KEY_TTL_MS, fetchedAt };
+    keyCache = { url, keys, until: Date.now() + KEY_TTL_MS };
     return keys;
   })();
   inFlight = { url, promise };
-  try {
-    return await promise;
-  } finally {
+  promise.catch(() => {}).finally(() => {
     if (inFlight && inFlight.promise === promise) inFlight = null;
+  });
+  return promise;
+}
+
+async function accessKeys(team, refresh) {
+  const url = `${team}/cdn-cgi/access/certs`;
+  const now = Date.now();
+  const fresh = keyCache.url === url && now < keyCache.until;
+  if (!refresh) {
+    return fresh ? keyCache.keys : loadKeys(url);
   }
+  if (inFlight && inFlight.url === url) return inFlight.promise.catch(() => keyCache.keys);
+  if (now - lastForcedAt < REFRESH_COOLDOWN_MS) return fresh ? keyCache.keys : [];
+  lastForcedAt = now;
+  // A failed forced refetch keeps the cached keys and their expiry.
+  return loadKeys(url).catch(() => (fresh ? keyCache.keys : []));
 }
 
 async function verify(token, team, audience) {

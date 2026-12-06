@@ -645,10 +645,16 @@ def stage(root: Path, dest: Path) -> None:
         shutil.rmtree(dest)
     dest.mkdir(parents=True)
     def copy(rel: str) -> None:
-        # Copy one regular file. A link could point at something that is
-        # not meant to be published, so links are refused.
+        # Copy one regular file. A link anywhere on the way to it could point
+        # at something that is not meant to be published, such as a private
+        # report, so a path that passes through any link is refused.
+        current = root
+        for part in Path(rel).parts:
+            current = current / part
+            if current.is_symlink():
+                raise ReportsError(f"{rel} passes through a link; links are refused")
         source = root / rel
-        if source.is_symlink() or not source.is_file():
+        if not source.is_file():
             raise ReportsError(f"missing {rel}; run rebuild first")
         target = dest / rel
         target.parent.mkdir(parents=True, exist_ok=True)

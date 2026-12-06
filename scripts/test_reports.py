@@ -228,6 +228,21 @@ class ShelfTests(unittest.TestCase):
         self.assertTrue((dest / "reports/2026-11/listed/index.html").is_file())
         self.assertFalse((dest / "reports/2026-11/listed/notes.txt").exists())
 
+    def test_stage_refuses_a_linked_report_folder(self) -> None:
+        self.add(title="Open", slug="open", visibility="public")
+        self.add(title="Secret", slug="secret", visibility="private")
+        for name in ("shelf.js", "favicon.svg", ".nojekyll", "_headers", "robots.txt", "_routes.json"):
+            (self.root / name).write_text("x\n", encoding="utf-8")
+        (self.root / "fonts").mkdir()
+        (self.root / "fonts/fraunces-latin.woff2").write_bytes(b"wOF2")
+        public_folder = self.root / "reports/2026-11/open"
+        shutil.rmtree(public_folder)
+        public_folder.symlink_to(self.root / "private/2026-11/secret", target_is_directory=True)
+        dest = self.root / "_site"
+        with self.assertRaisesRegex(reports.ReportsError, "passes through a link"):
+            reports.stage(self.root, dest)
+        self.assertFalse((dest / "reports/2026-11/open/index.html").exists())
+
 
     def test_public_page_omits_private_reports(self) -> None:
         self.add(

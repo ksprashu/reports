@@ -35,13 +35,27 @@ async function token(pair, claims, kid = pair.jwk.kid) {
   return `${header}.${body}.${b64url(new Uint8Array(signature))}`;
 }
 
+// A clock the tests can move forward, so the key cache and cooldown can be
+// exercised without waiting.
+const realNow = Date.now;
+let clockOffset = 0;
+Date.now = () => realNow() + clockOffset;
+const PAST_COOLDOWN_MS = 60 * 1000 + 1;
+function advance(ms) {
+  clockOffset += ms;
+}
+
 const good = await keyPair("good-key");
 const stranger = await keyPair("good-key");
+const rotated = await keyPair("rotated-key");
+let published = [good.jwk];
+let certsDown = false;
 let certFetches = 0;
 globalThis.fetch = async (url) => {
   assert.equal(String(url), `${TEAM}/cdn-cgi/access/certs`);
   certFetches += 1;
-  return new Response(JSON.stringify({ keys: [good.jwk] }), {
+  if (certsDown) return new Response("unavailable", { status: 503 });
+  return new Response(JSON.stringify({ keys: published }), {
     headers: { "content-type": "application/json" },
   });
 };
@@ -71,8 +85,12 @@ function refused(result) {
   assert.equal(result.response.headers.get("x-robots-tag"), "noindex");
 }
 
+function claimsNow() {
+  const at = Math.floor(Date.now() / 1000);
+  return { iss: TEAM, aud: [AUD], exp: at + 600, iat: at, sub: "someone" };
+}
 const now = Math.floor(Date.now() / 1000);
-const claims = { iss: TEAM, aud: [AUD], exp: now + 600, iat: now, sub: "someone" };
+const claims = claimsNow();
 const valid = await token(good, claims);
 
 refused(await call());
@@ -98,5 +116,32 @@ for (let i = 0; i < 5; i += 1) {
   refused(await call({ "Cf-Access-Jwt-Assertion": await token(good, claims, `made-up-${i}`) }));
 }
 assert.equal(certFetches, before, "unknown key ids within the cooldown must not refetch");
+
+// Key rotation just after a scheduled fetch: the first token signed with the
+// new key forces a refetch at once, because the cooldown counts only forced
+// refetches.
+advance(2 * 60 * 60 * 1000);
+const scheduled = certFetches;
+const fresh = claimsNow();
+assert.equal((await call({ "Cf-Access-Jwt-Assertion": await token(good, fresh) })).response.status, 200);
+assert.equal(certFetches, scheduled + 1, "an expired cache is refetched");
+published = [good.jwk, rotated.jwk];
+const afterRotation = await call({ "Cf-Access-Jwt-Assertion": await token(rotated, fresh) });
+assert.equal(afterRotation.response.status, 200, "a new key is picked up on first use");
+assert.equal(certFetches, scheduled + 2);
+
+// A failed forced refetch is throttled too, and keeps the cached keys.
+advance(PAST_COOLDOWN_MS);
+certsDown = true;
+const failing = certFetches;
+refused(await call({ "Cf-Access-Jwt-Assertion": await token(good, fresh, "made-up-a") }));
+assert.equal(certFetches, failing + 1);
+refused(await call({ "Cf-Access-Jwt-Assertion": await token(good, fresh, "made-up-b") }));
+assert.equal(certFetches, failing + 1, "a failed refetch must not be retried within the cooldown");
+assert.equal((await call({ "Cf-Access-Jwt-Assertion": await token(rotated, fresh) })).response.status, 200, "cached keys survive a failed refetch");
+advance(PAST_COOLDOWN_MS);
+refused(await call({ "Cf-Access-Jwt-Assertion": await token(good, fresh, "made-up-c") }));
+assert.equal(certFetches, failing + 2, "the cooldown ends");
+certsDown = false;
 
 console.log("middleware ok");
