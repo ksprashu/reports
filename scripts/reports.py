@@ -598,10 +598,13 @@ def add_report(
     previous = next((item for item in reports if item["slug"] == slug), None)
     if previous and not REPORT_FILE.fullmatch(previous["path"]):
         raise ReportsError(f"{slug} has an unexpected path {previous['path']}")
-    ignore = {previous["path"]} if previous else set()
+    rel = report_path(date, slug, visibility)
+    # The new path is ignored too, so an add that stopped after writing the
+    # new copy, before it deleted the old one or saved the manifest, can be
+    # finished by running the same add again.
+    ignore = {rel} | ({previous["path"]} if previous else set())
     others = check_reports(root, [item for item in reports if item["slug"] != slug], ignore)
 
-    rel = report_path(date, slug, visibility)
     dest = root / rel
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(raw)

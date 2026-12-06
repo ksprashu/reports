@@ -42,6 +42,8 @@ Cloudflare shows the DNS record for `reports.ksprashu.dev` when the custom domai
 
 A daily brief may be public. A job search, a comparison, or a personal report is private. Nothing Google-internal or confidential is ever public. If a report is not clearly a daily brief, publish it with `--visibility private`.
 
+A public report is served from the same address as the private shelf, and its HTML is published as it arrived. A script inside a public report could therefore read private pages in the browser of someone who is signed in to Access. Only publish a public report that you or one of your own agents made, never HTML from somewhere else.
+
 ## How the files are arranged
 
 ```
@@ -125,6 +127,8 @@ python3 scripts/reports.py remove some-slug
 ```
 
 Then commit and push the same way. The script deletes that report's folder, drops its row, and rewrites the directory. If the slug is not on the shelf, the command fails and changes nothing.
+
+If `add` or `remove` stops partway, for example when the machine shuts down, run the same command again. A repeated `add` finishes a move and a repeated `remove` finishes a takedown. Do not publish until the repeated command has succeeded.
 
 Do not edit `index.html`, `404.html`, `shelf.css`, `filters.css`, `private/index.html`, `private/filters.css`, or `sitemap.xml` by hand. The next rebuild replaces them. To change the list, use `add` or `remove`.
 

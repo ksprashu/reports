@@ -228,6 +228,19 @@ class ShelfTests(unittest.TestCase):
         self.assertTrue((dest / "reports/2026-11/listed/index.html").is_file())
         self.assertFalse((dest / "reports/2026-11/listed/notes.txt").exists())
 
+    def test_an_interrupted_move_can_be_finished_by_running_add_again(self) -> None:
+        self.add(title="Moving", slug="moving", visibility="public")
+        public = self.root / "reports/2026-11/moving/index.html"
+        private = self.root / "private/2026-11/moving/index.html"
+        private.parent.mkdir(parents=True)
+        shutil.copyfile(public, private)
+        with self.assertRaises(reports.ReportsError):
+            reports.rebuild(self.root)
+        self.add(title="Moving", slug="moving", visibility="private")
+        self.assertFalse(public.exists())
+        self.assertTrue(private.is_file())
+        self.assertEqual(reports.rebuild(self.root), 1)
+
     def test_stage_refuses_a_linked_report_folder(self) -> None:
         self.add(title="Open", slug="open", visibility="public")
         self.add(title="Secret", slug="secret", visibility="private")
