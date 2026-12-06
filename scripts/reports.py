@@ -10,6 +10,7 @@ manifest, both directory pages, and the sitemap are rewritten from that.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import html
 import json
@@ -167,6 +168,31 @@ def write_atomically(target: Path, data: bytes) -> None:
     except BaseException:
         temp.unlink(missing_ok=True)
         raise
+
+
+@contextlib.contextmanager
+def shelf_lock(root: Path):
+    # Commands that read reports.json and write it back hold this lock, so
+    # two runs on the same checkout cannot save stale copies over each other.
+    # A second run fails at once rather than waiting.
+    try:
+        import fcntl
+    except ImportError:  # no flock on this platform; run one command at a time
+        yield
+        return
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(root / ".reports.lock", flags, 0o644)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ReportsError(
+                "another reports.py command is running on this checkout; "
+                "let it finish, then run this one again"
+            ) from None
+        yield
+    finally:
+        os.close(fd)
 
 
 def refuse_links(root: Path, rel: str) -> None:
@@ -744,7 +770,8 @@ def serve(root: Path, port: int) -> None:
     # of the site.
     with tempfile.TemporaryDirectory() as work:
         site = Path(work) / "_site"
-        stage(root, site)
+        with shelf_lock(root):
+            stage(root, site)
         serve_folder(site, port)
 
 
@@ -809,27 +836,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
-        if args.cmd == "add":
-            action, rel = add_report(
-                ROOT,
-                Path(args.html),
-                args.title,
-                args.date,
-                args.type_name,
-                args.summary,
-                args.slug,
-                args.visibility,
-            )
-            print(f"{action} {rel}")
-        elif args.cmd == "remove":
-            remove_report(ROOT, args.slug)
-            print(f"removed {args.slug}")
-        elif args.cmd == "rebuild":
-            count = rebuild(ROOT)
-            print(f"rebuilt {count} reports")
-        elif args.cmd == "stage":
-            stage(ROOT, Path(args.dest))
-            print(f"staged {args.dest}")
+        if args.cmd in {"add", "remove", "rebuild", "stage"}:
+            with shelf_lock(ROOT):
+                run(args)
         elif args.cmd == "serve":
             serve(ROOT, args.port)
         else:
@@ -838,6 +847,30 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     return 0
+
+
+def run(args: argparse.Namespace) -> None:
+    if args.cmd == "add":
+        action, rel = add_report(
+            ROOT,
+            Path(args.html),
+            args.title,
+            args.date,
+            args.type_name,
+            args.summary,
+            args.slug,
+            args.visibility,
+        )
+        print(f"{action} {rel}")
+    elif args.cmd == "remove":
+        remove_report(ROOT, args.slug)
+        print(f"removed {args.slug}")
+    elif args.cmd == "rebuild":
+        count = rebuild(ROOT)
+        print(f"rebuilt {count} reports")
+    elif args.cmd == "stage":
+        stage(ROOT, Path(args.dest))
+        print(f"staged {args.dest}")
 
 
 if __name__ == "__main__":

@@ -128,12 +128,14 @@ python3 scripts/reports.py remove some-slug
 
 Then commit and push the same way. The script deletes that report's folder, drops its row, and rewrites the directory. If the slug is not on the shelf, the command fails and changes nothing.
 
+Run one command at a time on a checkout. A second `add`, `remove`, `rebuild`, or `stage` started while one is still running stops with an error and changes nothing, so two runs cannot save stale copies of `reports.json` over each other.
+
 If `add` or `remove` stops partway, for example when the machine shuts down, run the same command again.
 
 - A repeated `remove` finishes a takedown that stopped before `reports.json` was saved. If it answers "no report with slug", the earlier run had already finished: run `git status` and check that the report's folder is deleted and `reports.json` changed, then publish.
 - A repeated `add` finishes a move. If the file you gave it was the old copy and it is already gone, give it the new copy instead, for example `private/<yyyy-mm>/<slug>/index.html` with the same flags.
 
-The script writes each report and `reports.json` to a temporary file and swaps it in, so a stop never leaves either one empty or half written, even when the file you gave `add` is the one being replaced. If `reports.json` is ever broken anyway, for example by a hand edit, restore it with `git checkout -- reports.json`, run `python3 scripts/reports.py rebuild`, and fix whatever row or file it names before running `add` or `remove` again. Do not publish until the repeated command has succeeded, or the `git status` check above shows the takedown finished.
+The script writes each report and `reports.json` to a temporary file and swaps it in, so a stop never leaves either one empty or half written, even when the file you gave `add` is the one being replaced. If `reports.json` is ever broken anyway, for example by a hand edit, first copy it aside with `cp reports.json reports.json.bak`, because restoring it also drops any rows that `add` wrote since the last commit. Then restore it with `git checkout -- reports.json` and run `python3 scripts/reports.py rebuild`. `rebuild` does not bring lost rows back: for each "report file with no manifest row" it names, run `add` on that file again with the title, date, type, summary, slug, and visibility from `reports.json.bak`. Delete `reports.json.bak` when the rebuild passes. Do not publish until the repeated command has succeeded, or the `git status` check above shows the takedown finished.
 
 Do not edit `index.html`, `404.html`, `shelf.css`, `filters.css`, `private/index.html`, `private/filters.css`, or `sitemap.xml` by hand. The next rebuild replaces them. To change the list, use `add` or `remove`.
 

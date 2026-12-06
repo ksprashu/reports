@@ -5,3 +5,5 @@ _site/
 .reports.json.*.tmp
 reports/**/.index.html.*.tmp
 private/**/.index.html.*.tmp
+.reports.lock
+reports.json.bak

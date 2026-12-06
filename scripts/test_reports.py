@@ -289,6 +289,14 @@ class ShelfTests(unittest.TestCase):
         self.add(html_path=private, title="Moving", slug="moving", visibility="private")
         self.assertEqual(private.read_bytes(), before)
 
+    def test_a_second_command_on_the_same_checkout_is_refused(self) -> None:
+        with reports.shelf_lock(self.root):
+            with self.assertRaisesRegex(reports.ReportsError, "another reports.py command"):
+                with reports.shelf_lock(self.root):
+                    pass
+        with reports.shelf_lock(self.root):
+            pass
+
     def test_remove_refuses_a_linked_slug_folder(self) -> None:
         self.add(title="Other", slug="other", visibility="public")
         self.add(title="Linked", slug="linked", visibility="public")
