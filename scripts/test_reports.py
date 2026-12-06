@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import sys
 import tempfile
@@ -65,12 +66,19 @@ class ShelfTests(unittest.TestCase):
             type_name="Briefing",
             summary="The older one.",
             slug=None,
+            visibility="public",
         )
         self.assertEqual(action, "added")
         self.assertEqual(rel, "reports/2026-09/older-note/index.html")
         self.assertEqual((self.root / rel).read_bytes(), raw)
 
-        self.add(title="Newer note", date="2026-11-28", type_name="Note", summary="The newer one.")
+        self.add(
+            title="Newer note",
+            date="2026-11-28",
+            type_name="Note",
+            summary="The newer one.",
+            visibility="public",
+        )
         index = (self.root / "index.html").read_text(encoding="utf-8")
         self.assertLess(index.index("Newer note"), index.index("Older note"))
         self.assertIn('href="reports/2026-11/newer-note/"', index)
@@ -79,12 +87,12 @@ class ShelfTests(unittest.TestCase):
         self.assertIn("14 Sep 2026", index)
         self.assertIn(">Briefing<", index)
         self.assertIn("The older one.", index)
-        css = (self.root / "shelf.css").read_text(encoding="utf-8")
+        css = (self.root / "filters.css").read_text(encoding="utf-8")
         self.assertIn('[data-kind="briefing"]', css)
         self.assertIn('[data-kind="note"]', css)
 
     def test_html_in_the_title_is_escaped(self) -> None:
-        self.add(title='A <script>alert(1)</script>', summary="Safe & sound.")
+        self.add(title='A <script>alert(1)</script>', summary="Safe & sound.", visibility="public")
         index = (self.root / "index.html").read_text(encoding="utf-8")
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", index)
         self.assertNotIn("<script>alert(1)</script>", index)
@@ -101,8 +109,8 @@ class ShelfTests(unittest.TestCase):
             summary="Moved.",
         )
         self.assertEqual(action, "updated")
-        self.assertEqual(rel, "reports/2026-12/kept/index.html")
-        self.assertFalse((self.root / "reports/2026-11/kept/index.html").exists())
+        self.assertEqual(rel, "private/2026-12/kept/index.html")
+        self.assertFalse((self.root / "private/2026-11/kept/index.html").exists())
         self.assertEqual((self.root / rel).read_bytes(), raw)
         listed = reports.load_manifest(self.root)
         self.assertEqual([item["slug"] for item in listed], ["kept"])
@@ -145,12 +153,12 @@ class ShelfTests(unittest.TestCase):
 
     def test_rebuild_rejects_a_missing_file(self) -> None:
         self.add(slug="kept")
-        (self.root / "reports/2026-11/kept/index.html").unlink()
+        (self.root / "private/2026-11/kept/index.html").unlink()
         with self.assertRaises(reports.ReportsError):
             reports.rebuild(self.root)
 
     def test_summary_newlines_become_one_line(self) -> None:
-        self.add(summary="One\nline\tof text.")
+        self.add(summary="One\nline\tof text.", visibility="public")
         index = (self.root / "index.html").read_text(encoding="utf-8")
         self.assertIn("One line of text.", index)
 
@@ -187,14 +195,93 @@ class ShelfTests(unittest.TestCase):
         (self.root / "favicon.svg").write_text("<svg></svg>\n", encoding="utf-8")
         (self.root / ".nojekyll").write_text("", encoding="utf-8")
         (self.root / "_headers").write_text("/\n  Cache-Control: public, max-age=0\n", encoding="utf-8")
+        (self.root / "robots.txt").write_text("User-agent: *\nDisallow: /private/\n", encoding="utf-8")
+        (self.root / "_routes.json").write_text("{}\n", encoding="utf-8")
         (self.root / "fonts").mkdir()
         (self.root / "fonts/fraunces-latin.woff2").write_bytes(b"wOF2")
         dest = self.root / "_site"
         reports.stage(self.root, dest)
         self.assertTrue((dest / "index.html").is_file())
         self.assertTrue((dest / "_headers").is_file())
+        self.assertTrue((dest / "private/index.html").is_file())
         self.assertTrue((dest / "fonts/fraunces-latin.woff2").is_file())
         self.assertFalse((dest / "scripts").exists())
+        self.assertFalse((dest / "functions").exists())
+
+
+    def test_public_page_omits_private_reports(self) -> None:
+        self.add(
+            title="Daily brief",
+            date="2026-11-02",
+            type_name="Brief",
+            summary="A public line.",
+            visibility="public",
+        )
+        self.add(
+            title="Job search notes",
+            date="2026-11-03",
+            type_name="Job search",
+            summary="Keep this off the public page.",
+            slug="job-search-notes",
+            visibility="private",
+        )
+        public = (self.root / "index.html").read_text(encoding="utf-8")
+        private = (self.root / "private/index.html").read_text(encoding="utf-8")
+        sitemap = (self.root / "sitemap.xml").read_text(encoding="utf-8")
+        filters = (self.root / "filters.css").read_text(encoding="utf-8")
+        self.assertIn("Daily brief", public)
+        self.assertIn('href="reports/2026-11/daily-brief/"', public)
+        for secret in ("Job search notes", "Keep this off the public page.", "job-search-notes", "/private/"):
+            self.assertNotIn(secret, public)
+            self.assertNotIn(secret, sitemap)
+            self.assertNotIn(secret, filters)
+        self.assertIn("Job search notes", private)
+        self.assertIn("Daily brief", private)
+        self.assertIn('href="2026-11/job-search-notes/"', private)
+        self.assertIn('href="../reports/2026-11/daily-brief/"', private)
+        self.assertIn("https://reports.ksprashu.dev/reports/2026-11/daily-brief/", sitemap)
+        self.assertNotIn("private", sitemap.lower())
+        self.assertNotIn('data-kind="job-search"', filters)
+        self.assertIn('data-kind="job-search"', (self.root / "private/filters.css").read_text(encoding="utf-8"))
+        self.assertIn('content="noindex"', private)
+        self.assertNotIn('content="noindex"', public)
+
+    def test_missing_visibility_defaults_to_private(self) -> None:
+        self.add(title="Unmarked note", slug="unmarked")
+        data = json.loads((self.root / "reports.json").read_text(encoding="utf-8"))
+        self.assertEqual(data["reports"][0]["visibility"], "private")
+        self.assertEqual(data["reports"][0]["path"], "private/2026-11/unmarked/index.html")
+        del data["reports"][0]["visibility"]
+        (self.root / "reports.json").write_text(json.dumps(data), encoding="utf-8")
+        reports.rebuild(self.root)
+        data = json.loads((self.root / "reports.json").read_text(encoding="utf-8"))
+        self.assertEqual(data["reports"][0]["visibility"], "private")
+        public = (self.root / "index.html").read_text(encoding="utf-8")
+        self.assertNotIn("Unmarked note", public)
+
+    def test_visibility_change_moves_the_file(self) -> None:
+        self.add(slug="kept", visibility="private", title="First")
+        action, rel = self.add(slug="kept", visibility="public", title="First")
+        self.assertEqual(action, "updated")
+        self.assertEqual(rel, "reports/2026-11/kept/index.html")
+        self.assertFalse((self.root / "private/2026-11/kept/index.html").exists())
+        self.assertIn("First", (self.root / "index.html").read_text(encoding="utf-8"))
+
+    def test_bad_visibility_is_rejected(self) -> None:
+        with self.assertRaises(reports.ReportsError):
+            self.add(visibility="secret")
+        self.assertFalse((self.root / "reports").exists())
+
+    def test_crawler_rules_cover_private(self) -> None:
+        root = Path(__file__).resolve().parent.parent
+        headers = (root / "_headers").read_text(encoding="utf-8")
+        robots = (root / "robots.txt").read_text(encoding="utf-8")
+        routes = (root / "_routes.json").read_text(encoding="utf-8")
+        self.assertIn("/private/*", headers)
+        self.assertIn("X-Robots-Tag: noindex", headers)
+        self.assertIn("Cache-Control: private, no-store", headers)
+        self.assertIn("Disallow: /private/", robots)
+        self.assertIn("/private/*", routes)
 
 
 if __name__ == "__main__":

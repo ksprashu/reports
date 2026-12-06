@@ -28,6 +28,7 @@ jobs:
       - name: Test and rebuild
         run: |
           python3 -I scripts/test_reports.py
+          node scripts/test_middleware.mjs
           python3 -I scripts/reports.py rebuild
           if [ -n "$(git status --porcelain)" ]; then
             echo "The directory does not match reports.json. Run: python3 scripts/reports.py rebuild"

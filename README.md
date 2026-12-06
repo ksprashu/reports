@@ -1,10 +1,10 @@
 # Reports
 
-Public reports by Prashanth K S, published at <https://reports.ksprashu.dev/>.
+Reports by Prashanth K S, published at <https://reports.ksprashu.dev/>.
 
-The page is a directory. Each report is one HTML file. A small Python script adds a report, removes a report, and rewrites the directory. Cloudflare Pages publishes `main`. GitHub does not.
+The site is one shelf with two kinds of report. A public report is listed on the front page. A private report is filed under `/private/` and is not linked from the front page or the sitemap. Cloudflare Access, set up in the dashboard, is what signs a person in. This repository also refuses `/private/` when that sign-in header is missing.
 
-Nothing of his is in the repository yet. The directory opens empty, and it stays empty until a report is marked Public.
+Nothing of his is in the repository yet. Both directories open empty.
 
 ## Cloudflare Pages
 
@@ -13,6 +13,7 @@ Create a Pages project from this repository and use these settings.
 | Setting | Value |
 | --- | --- |
 | Production branch | `main` |
+| Root directory | repository root |
 | Framework preset | None |
 | Build command | `python3 scripts/reports.py rebuild && python3 scripts/reports.py stage _site` |
 | Build output directory | `_site` |
@@ -20,31 +21,51 @@ Create a Pages project from this repository and use these settings.
 
 The build command rewrites the directory from `reports.json`, then copies the site into `_site`. That folder is the site root, so the shelf is served at `/`. The script, the tests, and this README are not in `_site`.
 
-A build command of none also serves the page, if the output directory is the repository root (`/`). The pages are already committed. Use `_site` so the published site is only the shelf.
+Leave the Pages root directory as the repository root. `functions/` has to sit there, beside the build output, or Cloudflare never runs it. Do not set the root directory to `_site`.
 
-`_headers` is copied into `_site`. It tells browsers to revalidate HTML on every visit, to keep `shelf.css`, `shelf.js`, and the icon for a week, and to keep the font files for a year. The stylesheet and the script are not fingerprinted, so a week is as long as they should sit.
+`_headers` is copied into `_site`. It tells browsers to revalidate HTML on every visit, to keep `shelf.css`, `shelf.js`, and the icon for a week, and to keep the font files for a year. The stylesheet and the script are not fingerprinted, so a week is as long as they should sit. Everything under `/private/` is sent `X-Robots-Tag: noindex` and `Cache-Control: private, no-store`.
+
+`robots.txt` disallows `/private/`. `functions/private/_middleware.js` answers 403 for `/private/` and everything under it unless the request has a `Cf-Access-Jwt-Assertion` header. The middleware only checks that the header is present. It does not read the token. Cloudflare Access, configured separately in the dashboard, is what checks the person. `_routes.json` limits that function to `/private/`, so the public pages stay static files.
 
 Cloudflare shows the DNS record for `reports.ksprashu.dev` when the custom domain is added. That record is separate from the records that already point `ksprashu.dev` at the personal site. Do not attach this project to `ksprashu.dev` itself, and do not turn on GitHub Pages for this repository.
+
+## What may be public
+
+A daily brief may be public. A job search, a comparison, or a personal report is private. Nothing Google-internal or confidential is ever public. If a report is not clearly a daily brief, publish it with `--visibility private`.
 
 ## How the files are arranged
 
 ```
-index.html                                     the directory, rewritten by the script
+index.html                                     public directory, rewritten by the script
+private/index.html                             every report, rewritten by the script
 404.html                                       the missing page, rewritten by the script
 shelf.css                                      the styles, rewritten by the script
+filters.css                                    public type filters, rewritten by the script
+private/filters.css                            every type, rewritten by the script
+sitemap.xml                                    public addresses only, rewritten by the script
 shelf.js                                       light and dark, and clicking a row
-_headers                                       cache rules for Cloudflare Pages
+robots.txt                                     disallows /private/
+_headers                                       cache rules, and noindex on /private/
+_routes.json                                   runs the Access check only on /private/
+functions/private/_middleware.js               403 unless the Access header is present
 reports.json                                   the manifest
-reports/<yyyy-mm>/<slug>/index.html            one report, copied as it arrived
+reports/<yyyy-mm>/<slug>/index.html            one public report, copied as it arrived
+private/<yyyy-mm>/<slug>/index.html            one private report, copied as it arrived
 ```
 
 A report's HTML is stored as it arrived. The script does not open it and does not change it.
 
-`reports.json` is a list. Each item has `title`, `date`, `type`, `summary`, `slug`, and `path`. `path` is the file inside this repository, for example `reports/2026-11/some-slug/index.html`. Newest first.
+`reports.json` is a list. Each item has `title`, `date`, `type`, `summary`, `slug`, `path`, and `visibility`. `visibility` is `public` or `private`. If it is missing, the next rebuild treats the report as private and rewrites the field. `path` is the file inside this repository. A public report is `reports/2026-11/some-slug/index.html`. A private report is `private/2026-11/some-slug/index.html`. Newest first.
+
+The public page and the sitemap list public reports only. They do not link to `/private/` and they do not name a private report. The page at `/private/` lists every report.
 
 Links in the pages are relative (`shelf.css`, `reports/2026-11/some-slug/`), because the site is the root of `reports.ksprashu.dev`. The public address of that example is:
 
 <https://reports.ksprashu.dev/reports/2026-11/some-slug/>
+
+A private report with the same slug is:
+
+<https://reports.ksprashu.dev/private/2026-11/some-slug/>
 
 The look of the page lives in `scripts/shelf.css`. Run `python3 scripts/reports.py rebuild` after changing it.
 
@@ -53,24 +74,34 @@ The look of the page lives in `scripts/shelf.css`. Run `python3 scripts/reports.
 Publish, from a checkout of `main`:
 
 1. Write the finished report to one HTML file anywhere on disk. It should be a whole document, with a doctype or an `<html>` tag. Leave the file as it should appear. The script copies the bytes.
-2. Run:
+2. Run one of these. Omit `--visibility`, or pass `private`, for a private report. Pass `public` only when the rule above says the report may be public.
 
 ```bash
 python3 scripts/reports.py add path/to/report.html \
   --title "The title" \
   --date 2026-11-28 \
-  --type Briefing \
-  --summary "One sentence."
+  --type Brief \
+  --summary "One sentence." \
+  --visibility public
 ```
 
-`--date` is a calendar day, written `YYYY-MM-DD`. `--type` is a short label, up to 48 characters. `--summary` is one line, up to 400 characters. Newlines in the summary are folded into spaces. The slug is made from the title. Pass `--slug some-slug` when the address should not be taken from the title. A slug is lowercase words and numbers, joined by hyphens, at most 80 characters. The slug is the identity of the report.
+```bash
+python3 scripts/reports.py add path/to/report.html \
+  --title "The title" \
+  --date 2026-11-28 \
+  --type "Job search" \
+  --summary "One sentence." \
+  --visibility private
+```
 
-3. The script copies the HTML to `reports/<yyyy-mm>/<slug>/index.html`, updates `reports.json`, and rewrites `index.html`, `404.html`, and `shelf.css`.
-4. If that slug is already on the shelf, the same command replaces it. A new date moves the file to the new month and deletes the old folder.
+`--date` is a calendar day, written `YYYY-MM-DD`. `--type` is a short label, up to 48 characters. `--summary` is one line, up to 400 characters. Newlines in the summary are folded into spaces. The slug is made from the title. Pass `--slug some-slug` when the address should not be taken from the title. A slug is lowercase words and numbers, joined by hyphens, at most 80 characters. The slug is the identity of the report. `--visibility` is `public` or `private`. Leaving it out files the report as private.
+
+3. A public report is copied to `reports/<yyyy-mm>/<slug>/index.html` and appears on `/` and in `sitemap.xml`. A private report is copied to `private/<yyyy-mm>/<slug>/index.html` and appears only on `/private/`. Either command updates `reports.json` and rewrites both directory pages, `404.html`, `shelf.css`, `filters.css`, `private/filters.css`, and `sitemap.xml`.
+4. If that slug is already on the shelf, the same command replaces it. A new date moves the file to the new month and deletes the old folder. Changing `--visibility` moves the file between `reports/` and `private/` and deletes the old path.
 5. Commit the files the script changed, including any it deleted, and push to `main`.
 
 ```bash
-git add -A -- index.html 404.html shelf.css reports.json reports
+git add -A -- index.html 404.html shelf.css filters.css sitemap.xml reports.json reports private
 git commit -m "Publish: The title"
 git push origin main
 ```
@@ -85,7 +116,7 @@ python3 scripts/reports.py remove some-slug
 
 Then commit and push the same way. The script deletes that report's folder, drops its row, and rewrites the directory. If the slug is not on the shelf, the command fails and changes nothing.
 
-Do not edit `index.html`, `404.html`, or `shelf.css` by hand. The next rebuild replaces them. To change the list, use `add` or `remove`.
+Do not edit `index.html`, `404.html`, `shelf.css`, `filters.css`, `private/index.html`, `private/filters.css`, or `sitemap.xml` by hand. The next rebuild replaces them. To change the list, use `add` or `remove`.
 
 ## Checking it yourself
 
@@ -96,14 +127,16 @@ python3 scripts/reports.py rebuild
 python3 scripts/reports.py serve
 ```
 
-Open <http://127.0.0.1:8000/>. That is the site root, the same shape as `reports.ksprashu.dev`. Ctrl-C stops the server.
+Open <http://127.0.0.1:8000/> for the public directory and <http://127.0.0.1:8000/private/> for every report. That is the site root, the same shape as `reports.ksprashu.dev`. Ctrl-C stops the server.
 
-`python3 scripts/test_reports.py` runs the checks.
+This preview is a plain file server. It does not apply Cloudflare Access, so `/private/` is readable on your own machine. On `reports.ksprashu.dev`, `/private/` answers 403 until the request carries the Access header.
+
+`python3 scripts/test_reports.py` runs the checks. `node scripts/test_middleware.mjs` checks the 403.
 
 ## What GitHub does
 
 `.github/workflows/check.yml` runs on a pull request and on a push to `main`.
 
-It runs the tests, rebuilds the directory from `reports.json`, and fails if that rewrite changed a file that was not committed. A hand-edited index, or a report file with no manifest row, does not pass.
+It runs the tests, including the Access middleware, rebuilds the directory from `reports.json`, and fails if that rewrite changed a file that was not committed. A hand-edited index, or a report file with no manifest row, does not pass.
 
 It does not deploy. Publishing is Cloudflare Pages, from `main`, into `_site`. There is no analytics and no secret.

@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Add, remove, and rebuild the public reports shelf.
+"""Add, remove, and rebuild the reports shelf.
 
 The script uses only the Python standard library. A report is copied
-byte for byte into reports/<yyyy-mm>/<slug>/index.html. The manifest
-and the directory page are rewritten from that.
+byte for byte. A public report goes to reports/<yyyy-mm>/<slug>/index.html.
+A private report goes to private/<yyyy-mm>/<slug>/index.html. The
+manifest, both directory pages, and the sitemap are rewritten from that.
 """
 
 from __future__ import annotations
@@ -26,16 +27,24 @@ SUMMARY_MAX = 400
 TYPE_MAX = 48
 SLUG_MAX = 80
 SLUG_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
-FIELDS = ("title", "date", "type", "summary", "slug", "path")
+FIELDS = ("title", "date", "type", "summary", "slug", "path", "visibility")
 PUBLISHED = (
     "index.html",
     "404.html",
     "shelf.css",
+    "filters.css",
     "shelf.js",
     "favicon.svg",
     "reports.json",
+    "sitemap.xml",
+    "robots.txt",
     "_headers",
+    "_routes.json",
     ".nojekyll",
+)
+SITE_ORIGIN = "https://reports.ksprashu.dev"
+REPORT_FILE = re.compile(
+    r"(reports|private)/\d{4}-\d{2}/[a-z0-9]+(?:-[a-z0-9]+)*/index\.html"
 )
 
 
@@ -93,8 +102,18 @@ def check_text(label: str, value: str, limit: int) -> str:
     return text
 
 
-def report_path(date: str, slug: str) -> str:
-    return f"reports/{date[:7]}/{slug}/index.html"
+def normalize_visibility(value: str | None) -> str:
+    if value is None or not str(value).strip():
+        return "private"
+    text = str(value).strip().lower()
+    if text not in {"public", "private"}:
+        raise ReportsError("visibility must be public or private")
+    return text
+
+
+def report_path(date: str, slug: str, visibility: str) -> str:
+    folder = "reports" if visibility == "public" else "private"
+    return f"{folder}/{date[:7]}/{slug}/index.html"
 
 
 def looks_like_html(raw: bytes) -> bool:
@@ -182,13 +201,25 @@ def filter_css(kinds: list[tuple[str, str]]) -> str:
     return "\n".join(rules) + "\n"
 
 
-def render_catalog(reports: list[dict[str, str]]) -> tuple[str, str]:
+def report_href(item: dict[str, str], here: str) -> str:
+    parent = Path(item["path"]).parent.as_posix()
+    if here == "private":
+        if parent.startswith("private/"):
+            return parent[len("private/") :] + "/"
+        return "../" + parent + "/"
+    return parent + "/"
+
+
+def render_catalog(reports: list[dict[str, str]], here: str) -> str:
     if not reports:
-        body = """<div class="empty">
+        if here == "private":
+            copy = "Public and private reports are listed on this page."
+        else:
+            copy = "Public reports appear here."
+        return f"""<div class="empty">
   <p class="empty-title">Nothing on the shelf.</p>
-  <p class="empty-copy">A report is added when it is marked Public, and removed when that mark is cleared. Nothing is published here until then.</p>
+  <p class="empty-copy">{copy}</p>
 </div>"""
-        return body, ""
 
     kinds = kind_for([item["type"] for item in reports])
     counts: dict[str, int] = {}
@@ -200,7 +231,6 @@ def render_catalog(reports: list[dict[str, str]]) -> tuple[str, str]:
         '<input class="kind" type="radio" name="kind" id="kind-all" checked>',
         f'<label for="kind-all">All<span class="n">{len(reports)}</span></label>',
     ]
-    css_kinds = [("all", "")]
     for name in type_names:
         kind = kinds[name]
         controls.append(
@@ -209,7 +239,6 @@ def render_catalog(reports: list[dict[str, str]]) -> tuple[str, str]:
         controls.append(
             f'<label for="kind-{esc(kind)}">{esc(name)}<span class="n">{counts[name]}</span></label>'
         )
-        css_kinds.append((kind, kind))
 
     years: list[tuple[str, list[dict[str, str]]]] = []
     for item in reports:
@@ -222,13 +251,16 @@ def render_catalog(reports: list[dict[str, str]]) -> tuple[str, str]:
     for year, items in years:
         rows = []
         for item in items:
-            href = str(Path(item["path"]).parent.as_posix()) + "/"
+            href = report_href(item, here)
             kind = kinds[item["type"]]
+            visibility = ""
+            if here == "private":
+                visibility = f'\n            <p class="vis">{esc(item["visibility"])}</p>'
             rows.append(
                 "        <tr class=\"entry\" data-kind=\"{kind}\">\n"
                 "          <td class=\"when\"><time datetime=\"{date}\">{shown}</time></td>\n"
                 "          <td>\n"
-                "            <a class=\"title\" href=\"{href}\">{title}</a>\n"
+                "            <a class=\"title\" href=\"{href}\">{title}</a>{visibility}\n"
                 "            <p class=\"summary\">{summary}</p>\n"
                 "          </td>\n"
                 "          <td class=\"kind\">{type_name}</td>\n"
@@ -238,6 +270,7 @@ def render_catalog(reports: list[dict[str, str]]) -> tuple[str, str]:
                     shown=esc(format_date(item["date"])),
                     href=esc(href),
                     title=esc(item["title"]),
+                    visibility=visibility,
                     summary=esc(item["summary"]),
                     type_name=esc(item["type"]),
                 )
@@ -275,26 +308,37 @@ def render_catalog(reports: list[dict[str, str]]) -> tuple[str, str]:
         controls="\n    ".join(controls),
         sections="\n    ".join(sections),
     )
-    return body, filter_css(css_kinds)
+    return body
 
 
-def page(body: str, title: str, description: str) -> str:
+def page(
+    body: str,
+    title: str,
+    description: str,
+    lede: str,
+    asset_prefix: str = "",
+    filters_href: str | None = None,
+    robots: str | None = None,
+) -> str:
+    robots_tag = f'<meta name="robots" content="{esc(robots)}">\n' if robots else ""
+    filters = filters_href if filters_href is not None else f"{asset_prefix}filters.css"
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="description" content="{esc(description)}">
-<meta name="referrer" content="strict-origin-when-cross-origin">
+{robots_tag}<meta name="referrer" content="strict-origin-when-cross-origin">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#ebe4d6" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#131210" media="(prefers-color-scheme: dark)">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; connect-src 'none'; object-src 'none'; frame-ancestors 'none'">
 <title>{esc(title)}</title>
-<link rel="icon" href="favicon.svg" type="image/svg+xml">
-<link rel="preload" href="fonts/fraunces-latin.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="shelf.css">
-<script src="shelf.js"></script>
+<link rel="icon" href="{asset_prefix}favicon.svg" type="image/svg+xml">
+<link rel="preload" href="{asset_prefix}fonts/fraunces-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="{asset_prefix}shelf.css">
+<link rel="stylesheet" href="{filters}">
+<script src="{asset_prefix}shelf.js"></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to reports</a>
@@ -304,7 +348,7 @@ def page(body: str, title: str, description: str) -> str:
     <button class="theme" id="theme" type="button" aria-pressed="false">Dark</button>
   </div>
   <h1>Reports</h1>
-  <p class="lede">A public shelf of notes, briefings, and longer reports.</p>
+  <p class="lede">{esc(lede)}</p>
 </header>
 <main class="wrap" id="main">
 {body}
@@ -321,6 +365,23 @@ def page(body: str, title: str, description: str) -> str:
 """
 
 
+def generated(text: str) -> str:
+    return "<!-- Generated by scripts/reports.py. Do not edit by hand. -->\n" + text
+
+
+def write_sitemap(root: Path, public: list[dict[str, str]]) -> None:
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+        f"  <url><loc>{SITE_ORIGIN}/</loc></url>",
+    ]
+    for item in public:
+        parent = Path(item["path"]).parent.as_posix()
+        lines.append(f"  <url><loc>{esc(f'{SITE_ORIGIN}/{parent}/')}</loc></url>")
+    lines.append("</urlset>")
+    (root / "sitemap.xml").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+
+
 def write_pages(root: Path, reports: list[dict[str, str]]) -> None:
     if not CSS_SOURCE.is_file():
         raise ReportsError(f"missing {CSS_SOURCE}")
@@ -328,36 +389,77 @@ def write_pages(root: Path, reports: list[dict[str, str]]) -> None:
         reports,
         key=lambda item: (-int(item["date"].replace("-", "")), item["title"].casefold(), item["slug"]),
     )
-    body, filters = render_catalog(ordered)
-    index = "<!-- Generated by scripts/reports.py. Do not edit by hand. -->\n" + page(
-        body,
-        "Reports · Prashanth K S",
-        "Public reports by Prashanth K S.",
+    public = [item for item in ordered if item["visibility"] == "public"]
+    public_body = render_catalog(public, "root")
+    private_body = render_catalog(ordered, "private")
+    index = generated(
+        page(
+            public_body,
+            "Reports · Prashanth K S",
+            "Public reports by Prashanth K S.",
+            "A public shelf of notes, briefings, and longer reports.",
+        )
     )
-    missing = page(
-        """<div class="empty">
+    private_index = generated(
+        page(
+            private_body,
+            "All reports · Prashanth K S",
+            "Every report on the shelf.",
+            "Every report, public and private.",
+            asset_prefix="../",
+            filters_href="filters.css",
+            robots="noindex",
+        )
+    )
+    missing = generated(
+        page(
+            """<div class="empty">
   <p class="empty-title">This page is not on the shelf.</p>
   <p class="empty-copy"><a class="back" href="./">Back to the reports</a></p>
 </div>""",
-        "Not on the shelf · Prashanth K S",
-        "That page is not on the public reports shelf.",
+            "Not on the shelf · Prashanth K S",
+            "That page is not on the public reports shelf.",
+            "A public shelf of notes, briefings, and longer reports.",
+        )
     )
-    missing = "<!-- Generated by scripts/reports.py. Do not edit by hand. -->\n" + missing
     css = (
         "/* Generated by scripts/reports.py. Do not edit by hand. */\n\n"
         + CSS_SOURCE.read_text(encoding="utf-8")
-        + filters
     )
     (root / "index.html").write_text(index, encoding="utf-8", newline="\n")
     (root / "404.html").write_text(missing, encoding="utf-8", newline="\n")
     (root / "shelf.css").write_text(css, encoding="utf-8", newline="\n")
+    (root / "filters.css").write_text(types_css(public), encoding="utf-8", newline="\n")
+    private_dir = root / "private"
+    private_dir.mkdir(parents=True, exist_ok=True)
+    (private_dir / "index.html").write_text(private_index, encoding="utf-8", newline="\n")
+    (private_dir / "filters.css").write_text(types_css(ordered), encoding="utf-8", newline="\n")
+    write_sitemap(root, public)
+
+
+def types_css(reports: list[dict[str, str]]) -> str:
+    if not reports:
+        return "/* No type filters while this list is empty. */\n"
+    kinds = kind_for([item["type"] for item in reports])
+    css_kinds = [("all", "")]
+    for name in sorted({item["type"] for item in reports}, key=str.casefold):
+        kind = kinds[name]
+        css_kinds.append((kind, kind))
+    return filter_css(css_kinds)
 
 
 def found_reports(root: Path) -> set[str]:
-    base = root / "reports"
-    if not base.is_dir():
-        return set()
-    return {path.relative_to(root).as_posix() for path in base.rglob("index.html")}
+    found: set[str] = set()
+    for folder in ("reports", "private"):
+        base = root / folder
+        if not base.is_dir():
+            continue
+        for path in base.rglob("index.html"):
+            rel = path.relative_to(root).as_posix()
+            if rel == "private/index.html":
+                continue
+            found.add(rel)
+    return found
 
 
 def check_reports(
@@ -369,6 +471,8 @@ def check_reports(
     cleaned = []
     for item in reports:
         for key in FIELDS:
+            if key == "visibility":
+                continue
             if not str(item.get(key, "")).strip():
                 raise ReportsError(f"a report is missing {key}")
         slug = check_slug(item["slug"])
@@ -376,7 +480,8 @@ def check_reports(
         title = check_text("title", item["title"], TITLE_MAX)
         summary = check_text("summary", item["summary"], SUMMARY_MAX)
         type_name = check_text("type", item["type"], TYPE_MAX)
-        path = report_path(date, slug)
+        visibility = normalize_visibility(item.get("visibility", ""))
+        path = report_path(date, slug, visibility)
         if item["path"] != path:
             raise ReportsError(f"{slug} is filed at {item['path']}, expected {path}")
         if slug in seen:
@@ -393,8 +498,11 @@ def check_reports(
                 "summary": summary,
                 "slug": slug,
                 "path": path,
+                "visibility": visibility,
             }
         )
+        if not REPORT_FILE.fullmatch(path):
+            raise ReportsError(f"{slug} has an unexpected path {path}")
     on_disk = found_reports(root) - (ignore_paths or set())
     listed = {item["path"] for item in cleaned}
     extra = sorted(on_disk - listed)
@@ -433,9 +541,11 @@ def remove_empty_parents(start: Path, stop: Path) -> None:
 
 
 def delete_report_file(root: Path, rel: str) -> None:
+    if not REPORT_FILE.fullmatch(rel):
+        raise ReportsError(f"refusing to delete {rel}")
     path = inside(root, root / rel)
-    reports_root = (root / "reports").resolve()
-    if reports_root not in path.parents and path != reports_root:
+    top = (root / rel.split("/", 1)[0]).resolve()
+    if top not in path.parents:
         raise ReportsError(f"refusing to delete {rel}")
     slug_dir = path.parent
     if slug_dir.is_dir():
@@ -453,11 +563,13 @@ def add_report(
     type_name: str,
     summary: str,
     slug: str | None,
+    visibility: str = "private",
 ) -> tuple[str, str]:
     title = check_text("title", title, TITLE_MAX)
     summary = check_text("summary", summary, SUMMARY_MAX)
     type_name = check_text("type", type_name, TYPE_MAX)
     date = parse_date(date)
+    visibility = normalize_visibility(visibility)
     if slug is None:
         slug = slugify(title)
         if not slug:
@@ -478,7 +590,7 @@ def add_report(
     ignore = {previous["path"]} if previous else set()
     check_reports(root, [item for item in reports if item["slug"] != slug], ignore)
 
-    rel = report_path(date, slug)
+    rel = report_path(date, slug, visibility)
     dest = root / rel
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(raw)
@@ -492,6 +604,7 @@ def add_report(
         "summary": summary,
         "slug": slug,
         "path": rel,
+        "visibility": visibility,
     }
     reports = [item for item in reports if item["slug"] != slug]
     reports.append(entry)
@@ -531,6 +644,10 @@ def stage(root: Path, dest: Path) -> None:
     reports = root / "reports"
     if reports.is_dir():
         shutil.copytree(reports, dest / "reports")
+    private = root / "private"
+    if not (private / "index.html").is_file():
+        raise ReportsError("missing private/index.html; run rebuild first")
+    shutil.copytree(private, dest / "private")
 
 
 def make_server(root: Path, port: int) -> ThreadingHTTPServer:
@@ -576,11 +693,12 @@ def serve(root: Path, port: int) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="reports.py",
-        description="Add, remove, and rebuild the public reports shelf.",
+        description="Add, remove, and rebuild the reports shelf.",
         epilog=(
             "examples:\n"
             "  python3 scripts/reports.py add ./note.html --title \"A note\" "
-            "--date 2026-11-28 --type Note --summary \"One sentence.\"\n"
+            "--date 2026-11-28 --type Note --summary \"One sentence.\" "
+            "--visibility public\n"
             "  python3 scripts/reports.py remove a-note\n"
             "  python3 scripts/reports.py rebuild\n"
             "  python3 scripts/reports.py serve"
@@ -596,6 +714,12 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("--type", required=True, dest="type_name")
     add.add_argument("--summary", required=True)
     add.add_argument("--slug", help="lowercase words joined by hyphens")
+    add.add_argument(
+        "--visibility",
+        choices=("public", "private"),
+        default="private",
+        help="public or private; omitted means private",
+    )
 
     remove = commands.add_parser("remove", help="take one report off the shelf")
     remove.add_argument("slug")
@@ -624,6 +748,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.type_name,
                 args.summary,
                 args.slug,
+                args.visibility,
             )
             print(f"{action} {rel}")
         elif args.cmd == "remove":

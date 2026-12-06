@@ -1,0 +1,4 @@
+User-agent: *
+Disallow: /private/
+
+Sitemap: https://reports.ksprashu.dev/sitemap.xml
